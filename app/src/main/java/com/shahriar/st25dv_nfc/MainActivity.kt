@@ -1,5 +1,6 @@
 package com.shahriar.st25dv_nfc
 
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.nfc.NfcAdapter
 import android.nfc.Tag
@@ -9,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,15 +28,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -57,19 +61,43 @@ import com.shahriar.st25dv_nfc.nfc.NfcTagInfo
 import com.shahriar.st25dv_nfc.nfc.NfcTextRead
 import com.shahriar.st25dv_nfc.nfc.NfcTextTag
 import com.shahriar.st25dv_nfc.nfc.NfcWriteResult
+import com.shahriar.st25dv_nfc.nfc.protocol.DurationUnit
+import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolCodec
+import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolCommand
+import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolResponse
+import com.shahriar.st25dv_nfc.nfc.protocol.ProtocolAction
 import com.shahriar.st25dv_nfc.ui.theme.ST25DV_NFC_AndroidTheme
+import java.time.LocalDateTime
 
 class MainActivity : ComponentActivity() {
     private val nfcAdapter: NfcAdapter? by lazy { NfcAdapter.getDefaultAdapter(this) }
 
     private var nfcAvailability by mutableStateOf(NfcAvailability.Unavailable)
     private var isWriteArmed by mutableStateOf(false)
-    private var writeText by mutableStateOf("")
-    private var readText by mutableStateOf("")
+    private var selectedAction by mutableStateOf(ProtocolAction.ReadMcuTime)
+    private var durationUnit by mutableStateOf(DurationUnit.Minutes)
     private var tagInfo by mutableStateOf<NfcTagInfo?>(null)
+    private var decodedResponse by mutableStateOf<NfcProtocolResponse?>(null)
+    private var lastCommandSummary by mutableStateOf<String?>(null)
+    private var lastCommandHex by mutableStateOf<String?>(null)
+    private var lastResponseRawText by mutableStateOf<String?>(null)
+    private var diagnosticsExpanded by mutableStateOf(false)
     private var banner by mutableStateOf<UiBanner>(
-        UiBanner.Info("Open the app and tap the ST25DV04KC tag to read NDEF text.")
+        UiBanner.Info("Choose a command, write it to the tag, then rescan after MCU processing.")
     )
+
+    private var ledId by mutableStateOf("0")
+    private var currentMa by mutableStateOf("20")
+    private var frequencyHz by mutableStateOf("20")
+    private var dutyPercent by mutableStateOf("10")
+    private var immediateDurationSeconds by mutableStateOf("15")
+    private var slot by mutableStateOf("0")
+    private var month by mutableStateOf("8")
+    private var day by mutableStateOf("4")
+    private var hour by mutableStateOf("11")
+    private var minute by mutableStateOf("0")
+    private var second by mutableStateOf("0")
+    private var scheduleDuration by mutableStateOf("15")
 
     @Volatile
     private var armedWriteText: String? = null
@@ -85,11 +113,20 @@ class MainActivity : ComponentActivity() {
                     nfcAvailability = nfcAvailability,
                     isWriteArmed = isWriteArmed,
                     banner = banner,
+                    selectedAction = selectedAction,
+                    onSelectedActionChange = { selectedAction = it },
+                    formState = formState(),
+                    onFormChange = ::handleFormChange,
+                    onUsePhoneTime = ::usePhoneTime,
+                    onDurationUnitChange = { durationUnit = it },
+                    decodedResponse = decodedResponse,
                     tagInfo = tagInfo,
-                    readText = readText,
-                    writeText = writeText,
-                    onWriteTextChange = { writeText = it },
-                    onArmWrite = ::armWrite,
+                    lastCommandSummary = lastCommandSummary,
+                    lastCommandHex = lastCommandHex,
+                    lastResponseRawText = lastResponseRawText,
+                    diagnosticsExpanded = diagnosticsExpanded,
+                    onDiagnosticsExpandedChange = { diagnosticsExpanded = it },
+                    onArmWrite = ::armCommandWrite,
                     onCancelWrite = ::cancelWrite,
                     onOpenNfcSettings = {
                         startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
@@ -139,11 +176,11 @@ class MainActivity : ComponentActivity() {
             armedWriteText = null
             runOnUiThread {
                 isWriteArmed = false
-                banner = UiBanner.Info("Writing NDEF text. Keep the phone on the tag.")
+                banner = UiBanner.Info("Writing command. Keep the phone on the tag.")
             }
 
             val result = NfcTextTag.writeTextRecord(tag, textForWrite)
-            runOnUiThread { handleWriteResult(result, textForWrite) }
+            runOnUiThread { handleWriteResult(result) }
             return
         }
 
@@ -151,25 +188,29 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { handleReadResult(result) }
     }
 
-    private fun armWrite() {
+    private fun armCommandWrite() {
         refreshNfcAvailability()
         when {
             nfcAvailability == NfcAvailability.Unavailable -> {
                 banner = UiBanner.Error("This phone does not report NFC hardware.")
             }
-
             nfcAvailability == NfcAvailability.Disabled -> {
                 banner = UiBanner.Error("NFC is disabled. Turn it on before writing.")
             }
-
-            writeText.isBlank() -> {
-                banner = UiBanner.Error("Enter text before arming a write.")
-            }
-
             else -> {
-                armedWriteText = writeText
+                val commandResult = buildSelectedCommand()
+                if (commandResult.isFailure) {
+                    banner = UiBanner.Error(commandResult.exceptionOrNull()?.message ?: "Invalid command fields.")
+                    return
+                }
+
+                val command = commandResult.getOrThrow()
+                val commandHex = NfcProtocolCodec.encodeCommand(command)
+                armedWriteText = commandHex
                 isWriteArmed = true
-                banner = UiBanner.Info("Ready to write. Tap the ST25DV04KC tag now.")
+                lastCommandSummary = command.summary()
+                lastCommandHex = commandHex
+                banner = UiBanner.Info("Ready to write ${command.title}. Tap the ST25DV04KC tag now.")
             }
         }
     }
@@ -177,26 +218,36 @@ class MainActivity : ComponentActivity() {
     private fun cancelWrite() {
         armedWriteText = null
         isWriteArmed = false
-        banner = UiBanner.Info("Write cancelled. Tap a tag anytime to read it.")
+        banner = UiBanner.Info("Write cancelled. Tap a tag anytime to read its latest response.")
     }
 
     private fun handleReadResult(result: NfcReadResult) {
         when (result) {
             is NfcReadResult.Success -> {
                 showRead(result.read)
-                banner = if (result.read.textRecords.isEmpty()) {
-                    UiBanner.Info("Tag detected. No NDEF text records were found.")
+                val text = result.read.textRecords.firstOrNull().orEmpty()
+                if (text.isBlank()) {
+                    decodedResponse = null
+                    lastResponseRawText = null
+                    banner = UiBanner.Info("Tag detected. No NDEF text records were found.")
                 } else {
-                    UiBanner.Success("Read ${result.read.textRecords.size} text record(s).")
+                    val response = NfcProtocolCodec.decodeResponse(text)
+                    decodedResponse = response
+                    lastResponseRawText = text
+                    banner = when (response) {
+                        is NfcProtocolResponse.Malformed,
+                        is NfcProtocolResponse.Unknown -> UiBanner.Info("No recognized protocol response. Details are in diagnostics.")
+                        is NfcProtocolResponse.Error -> UiBanner.Error(response.summary())
+                        else -> UiBanner.Success(response.summary())
+                    }
                 }
             }
-
             is NfcReadResult.Unsupported -> {
                 tagInfo = result.tagInfo
-                readText = ""
+                decodedResponse = null
+                lastResponseRawText = null
                 banner = UiBanner.Error("This tag is not exposed as an NDEF tag.")
             }
-
             is NfcReadResult.Error -> {
                 tagInfo = result.tagInfo
                 banner = UiBanner.Error(result.message)
@@ -204,35 +255,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleWriteResult(result: NfcWriteResult, writtenText: String) {
+    private fun handleWriteResult(result: NfcWriteResult) {
         when (result) {
             is NfcWriteResult.Success -> {
-                showRead(result.read)
-                readText = writtenText
-                banner = UiBanner.Success("Write complete. The tag now contains one text record.")
+                tagInfo = result.read.tagInfo
+                banner = UiBanner.Success("Command written. Wait for MCU processing, then tap the tag again to read the response.")
             }
-
             NfcWriteResult.EmptyText -> {
-                banner = UiBanner.Error("Enter text before writing.")
+                banner = UiBanner.Error("No command was prepared.")
             }
-
             is NfcWriteResult.Unsupported -> {
                 tagInfo = result.tagInfo
                 banner = UiBanner.Error("This tag is not NDEF-formatted, so it was not written.")
             }
-
             is NfcWriteResult.NotWritable -> {
                 tagInfo = result.tagInfo
                 banner = UiBanner.Error("This tag reports NDEF data, but it is not writable.")
             }
-
             is NfcWriteResult.PayloadTooLarge -> {
                 tagInfo = result.tagInfo
                 banner = UiBanner.Error(
-                    "Text record is ${result.payloadSizeBytes} bytes, but the tag allows ${result.maxSizeBytes} bytes."
+                    "Command record is ${result.payloadSizeBytes} bytes, but the tag allows ${result.maxSizeBytes} bytes."
                 )
             }
-
             is NfcWriteResult.Error -> {
                 tagInfo = result.tagInfo
                 banner = UiBanner.Error(result.message)
@@ -242,7 +287,129 @@ class MainActivity : ComponentActivity() {
 
     private fun showRead(read: NfcTextRead) {
         tagInfo = read.tagInfo
-        readText = read.textRecords.joinToString(separator = "\n\n")
+    }
+
+    private fun formState(): CommandFormState {
+        return CommandFormState(
+            ledId = ledId,
+            currentMa = currentMa,
+            frequencyHz = frequencyHz,
+            dutyPercent = dutyPercent,
+            immediateDurationSeconds = immediateDurationSeconds,
+            slot = slot,
+            month = month,
+            day = day,
+            hour = hour,
+            minute = minute,
+            second = second,
+            scheduleDuration = scheduleDuration,
+            durationUnit = durationUnit
+        )
+    }
+
+    private fun handleFormChange(field: CommandField, value: String) {
+        val sanitized = value.filter { it.isDigit() }.take(5)
+        when (field) {
+            CommandField.LedId -> ledId = sanitized
+            CommandField.CurrentMa -> currentMa = sanitized
+            CommandField.FrequencyHz -> frequencyHz = sanitized
+            CommandField.DutyPercent -> dutyPercent = sanitized
+            CommandField.ImmediateDurationSeconds -> immediateDurationSeconds = sanitized
+            CommandField.Slot -> slot = sanitized
+            CommandField.Month -> month = sanitized
+            CommandField.Day -> day = sanitized
+            CommandField.Hour -> hour = sanitized
+            CommandField.Minute -> minute = sanitized
+            CommandField.Second -> second = sanitized
+            CommandField.ScheduleDuration -> scheduleDuration = sanitized
+        }
+    }
+
+    private fun usePhoneTime() {
+        val now = LocalDateTime.now()
+        month = now.monthValue.toString()
+        day = now.dayOfMonth.toString()
+        hour = now.hour.toString()
+        minute = now.minute.toString()
+        second = now.second.toString()
+    }
+
+    private fun buildSelectedCommand(): Result<NfcProtocolCommand> {
+        return runCatching {
+            when (selectedAction) {
+                ProtocolAction.ReadBatteryVoltage -> NfcProtocolCommand.ReadBatteryVoltage
+                ProtocolAction.ReadLedStatus -> NfcProtocolCommand.ReadLedStatus
+                ProtocolAction.ReadMcuTime -> NfcProtocolCommand.ReadMcuTime
+                ProtocolAction.SetMcuTime -> NfcProtocolCommand.SetMcuTime(
+                    month = intField("month", month, 1, 12),
+                    day = intField("day", day, 1, daysInMonth(intField("month", month, 1, 12))),
+                    hour = intField("hour", hour, 0, 23),
+                    minute = intField("minute", minute, 0, 59),
+                    second = intField("second", second, 0, 59)
+                )
+                ProtocolAction.ReadScheduleStatus -> NfcProtocolCommand.ReadScheduleStatus
+                ProtocolAction.SetLedSession -> {
+                    val durationValue = intField("duration", scheduleDuration, 1, 65535)
+                    val seconds = if (durationUnit == DurationUnit.Minutes) durationValue * 60 else durationValue
+                    require(seconds <= 86400) { "Duration must be 86400 seconds or less after unit conversion." }
+                    NfcProtocolCommand.SetLedSession(
+                        slot = intField("slot", slot, 0, 7),
+                        ledId = intField("LED", ledId, 0, 2),
+                        month = intField("month", month, 1, 12),
+                        day = intField("day", day, 1, daysInMonth(intField("month", month, 1, 12))),
+                        hour = intField("hour", hour, 0, 23),
+                        minute = intField("minute", minute, 0, 59),
+                        second = intField("second", second, 0, 59),
+                        currentMa = intField("LED current", currentMa, 0, 30),
+                        frequencyHz = intField("frequency", frequencyHz, 1, 100),
+                        dutyPercent = intField("duty", dutyPercent, 1, 99),
+                        durationValue = durationValue,
+                        durationUnit = durationUnit
+                    )
+                }
+                ProtocolAction.ClearSession -> NfcProtocolCommand.ClearSession(
+                    slot = intField("slot", slot, 0, 7)
+                )
+                ProtocolAction.StopActiveLed -> NfcProtocolCommand.StopActiveLed(
+                    ledId = intField("LED", ledId, 0, 2)
+                )
+                ProtocolAction.ClearAllSessions -> NfcProtocolCommand.ClearAllSessions
+                ProtocolAction.SetLedCurrent -> NfcProtocolCommand.SetLedCurrent(
+                    ledId = intField("LED", ledId, 0, 2),
+                    currentMa = intField("LED current", currentMa, 0, 30)
+                )
+                ProtocolAction.SetLedPulse -> NfcProtocolCommand.SetLedPulse(
+                    ledId = intField("LED", ledId, 0, 2),
+                    frequencyHz = intField("frequency", frequencyHz, 1, 100),
+                    dutyPercent = intField("duty", dutyPercent, 1, 99)
+                )
+                ProtocolAction.SetLedFullSetup -> NfcProtocolCommand.SetLedFullSetup(
+                    ledId = intField("LED", ledId, 0, 2),
+                    currentMa = intField("LED current", currentMa, 0, 30),
+                    frequencyHz = intField("frequency", frequencyHz, 1, 100),
+                    dutyPercent = intField("duty", dutyPercent, 1, 99),
+                    durationSeconds = intField("duration", immediateDurationSeconds, 1, 255)
+                )
+                ProtocolAction.SetChargerCurrent -> NfcProtocolCommand.SetChargerCurrent(
+                    currentMa = intField("charger current", currentMa, 5, 100)
+                )
+            }
+        }
+    }
+
+    private fun intField(label: String, value: String, min: Int, max: Int): Int {
+        val parsed = value.toIntOrNull()
+            ?: throw IllegalArgumentException("Enter a value for $label.")
+        return parsed.coerceIn(min, max)
+    }
+
+    private fun daysInMonth(month: Int): Int {
+        return when (month) {
+            1, 3, 5, 7, 8, 10, 12 -> 31
+            4, 6, 9, 11 -> 30
+            2 -> 28
+            else -> 31
+        }
     }
 }
 
@@ -260,16 +427,56 @@ private sealed interface UiBanner {
     data class Error(override val message: String) : UiBanner
 }
 
+private data class CommandFormState(
+    val ledId: String,
+    val currentMa: String,
+    val frequencyHz: String,
+    val dutyPercent: String,
+    val immediateDurationSeconds: String,
+    val slot: String,
+    val month: String,
+    val day: String,
+    val hour: String,
+    val minute: String,
+    val second: String,
+    val scheduleDuration: String,
+    val durationUnit: DurationUnit
+)
+
+private enum class CommandField {
+    LedId,
+    CurrentMa,
+    FrequencyHz,
+    DutyPercent,
+    ImmediateDurationSeconds,
+    Slot,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    ScheduleDuration
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NfcDashboard(
     nfcAvailability: NfcAvailability,
     isWriteArmed: Boolean,
     banner: UiBanner,
+    selectedAction: ProtocolAction,
+    onSelectedActionChange: (ProtocolAction) -> Unit,
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit,
+    onUsePhoneTime: () -> Unit,
+    onDurationUnitChange: (DurationUnit) -> Unit,
+    decodedResponse: NfcProtocolResponse?,
     tagInfo: NfcTagInfo?,
-    readText: String,
-    writeText: String,
-    onWriteTextChange: (String) -> Unit,
+    lastCommandSummary: String?,
+    lastCommandHex: String?,
+    lastResponseRawText: String?,
+    diagnosticsExpanded: Boolean,
+    onDiagnosticsExpandedChange: (Boolean) -> Unit,
     onArmWrite: () -> Unit,
     onCancelWrite: () -> Unit,
     onOpenNfcSettings: () -> Unit
@@ -281,7 +488,7 @@ private fun NfcDashboard(
                     Column {
                         Text("ST25DV NFC", fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "NDEF text reader and writer",
+                            text = "Binary protocol command console",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -308,15 +515,27 @@ private fun NfcDashboard(
                 onOpenNfcSettings = onOpenNfcSettings
             )
             BannerCard(banner)
-            TagDetailsCard(tagInfo)
-            ReadTextCard(readText)
-            WriteTextCard(
-                writeText = writeText,
+            CommandCard(
+                selectedAction = selectedAction,
+                onSelectedActionChange = onSelectedActionChange,
+                formState = formState,
+                onFormChange = onFormChange,
+                onUsePhoneTime = onUsePhoneTime,
+                onDurationUnitChange = onDurationUnitChange,
                 isWriteArmed = isWriteArmed,
                 canWrite = nfcAvailability == NfcAvailability.Available,
-                onWriteTextChange = onWriteTextChange,
                 onArmWrite = onArmWrite,
                 onCancelWrite = onCancelWrite
+            )
+            ResponseCard(decodedResponse)
+            DiagnosticsCard(
+                expanded = diagnosticsExpanded,
+                onExpandedChange = onDiagnosticsExpandedChange,
+                tagInfo = tagInfo,
+                lastCommandSummary = lastCommandSummary,
+                lastCommandHex = lastCommandHex,
+                lastResponseRawText = lastResponseRawText,
+                decodedResponse = decodedResponse
             )
         }
     }
@@ -344,7 +563,7 @@ private fun ScanStatusCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        isWriteArmed -> "Write armed"
+                        isWriteArmed -> "Command write armed"
                         nfcAvailability == NfcAvailability.Available -> "Ready to scan"
                         nfcAvailability == NfcAvailability.Disabled -> "NFC disabled"
                         else -> "NFC unavailable"
@@ -355,7 +574,7 @@ private fun ScanStatusCard(
                 Text(
                     text = when {
                         isWriteArmed -> "Hold the phone steady on the tag."
-                        nfcAvailability == NfcAvailability.Available -> "Tap the ST25DV04KC tag to read its text records."
+                        nfcAvailability == NfcAvailability.Available -> "Tap the tag to read a response or write an armed command."
                         nfcAvailability == NfcAvailability.Disabled -> "Turn on NFC in Android settings."
                         else -> "This device cannot scan NFC tags."
                     },
@@ -372,6 +591,445 @@ private fun ScanStatusCard(
         if (isWriteArmed) {
             Spacer(Modifier.height(14.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun CommandCard(
+    selectedAction: ProtocolAction,
+    onSelectedActionChange: (ProtocolAction) -> Unit,
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit,
+    onUsePhoneTime: () -> Unit,
+    onDurationUnitChange: (DurationUnit) -> Unit,
+    isWriteArmed: Boolean,
+    canWrite: Boolean,
+    onArmWrite: () -> Unit,
+    onCancelWrite: () -> Unit
+) {
+    AppCard {
+        SectionTitle("Command")
+        Spacer(Modifier.height(12.dp))
+        CommandActionList(selectedAction, onSelectedActionChange)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = selectedAction.description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        CommandParameterPanel(
+            selectedAction = selectedAction,
+            formState = formState,
+            onFormChange = onFormChange,
+            onUsePhoneTime = onUsePhoneTime,
+            onDurationUnitChange = onDurationUnitChange
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onArmWrite,
+                modifier = Modifier.weight(1f),
+                enabled = canWrite && !isWriteArmed
+            ) {
+                Text("Write command to tag", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (isWriteArmed) {
+                OutlinedButton(onClick = onCancelWrite) {
+                    Text("Cancel")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandActionList(
+    selectedAction: ProtocolAction,
+    onSelectedActionChange: (ProtocolAction) -> Unit
+) {
+    val groups = listOf(
+        "Power" to listOf(ProtocolAction.SetChargerCurrent, ProtocolAction.ReadBatteryVoltage),
+        "RTC" to listOf(ProtocolAction.ReadMcuTime, ProtocolAction.SetMcuTime),
+        "Scheduler" to listOf(
+            ProtocolAction.SetLedSession,
+            ProtocolAction.ClearSession,
+            ProtocolAction.ReadScheduleStatus,
+            ProtocolAction.StopActiveLed,
+            ProtocolAction.ClearAllSessions
+        ),
+        "Stimulation" to listOf(ProtocolAction.SetLedFullSetup)
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        groups.forEach { (groupName, actions) ->
+            Text(
+                text = groupName,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                actions.forEach { action ->
+                    CommandActionRow(
+                        action = action,
+                        selected = action == selectedAction,
+                        onClick = { onSelectedActionChange(action) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandActionRow(
+    action: ProtocolAction,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        contentColor = contentColor
+    ) {
+        Text(
+            text = action.label,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun CommandParameterPanel(
+    selectedAction: ProtocolAction,
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit,
+    onUsePhoneTime: () -> Unit,
+    onDurationUnitChange: (DurationUnit) -> Unit
+) {
+    val needsLed = selectedAction in setOf(
+        ProtocolAction.SetLedFullSetup,
+        ProtocolAction.SetLedSession,
+        ProtocolAction.StopActiveLed
+    )
+    val needsCurrent = selectedAction in setOf(
+        ProtocolAction.SetChargerCurrent,
+        ProtocolAction.SetLedFullSetup,
+        ProtocolAction.SetLedSession
+    )
+    val needsPulse = selectedAction in setOf(
+        ProtocolAction.SetLedFullSetup,
+        ProtocolAction.SetLedSession
+    )
+    val needsSlot = selectedAction in setOf(
+        ProtocolAction.SetLedSession,
+        ProtocolAction.ClearSession
+    )
+    val needsDateTime = selectedAction in setOf(
+        ProtocolAction.SetMcuTime,
+        ProtocolAction.SetLedSession
+    )
+
+    if (needsLed || needsCurrent || needsPulse || needsSlot || needsDateTime ||
+        selectedAction == ProtocolAction.SetLedFullSetup || selectedAction == ProtocolAction.SetLedSession
+    ) {
+        Spacer(Modifier.height(12.dp))
+    }
+
+    if (needsSlot) {
+        ProtocolSlider("Slot", formState.slot, 0, 7, "", CommandField.Slot, onFormChange)
+    }
+    if (needsLed) {
+        ProtocolSlider("LED", formState.ledId, 0, 2, "", CommandField.LedId, onFormChange)
+    }
+    if (needsCurrent) {
+        if (selectedAction == ProtocolAction.SetChargerCurrent) {
+            ProtocolSlider("Charger current", formState.currentMa, 5, 100, "mA", CommandField.CurrentMa, onFormChange)
+        } else {
+            ProtocolSlider("LED current", formState.currentMa, 0, 30, "mA", CommandField.CurrentMa, onFormChange)
+        }
+    }
+    if (needsPulse) {
+        ProtocolSlider("Frequency", formState.frequencyHz, 1, 100, "Hz", CommandField.FrequencyHz, onFormChange)
+        ProtocolSlider("Duty", formState.dutyPercent, 1, 99, "%", CommandField.DutyPercent, onFormChange)
+    }
+    if (selectedAction == ProtocolAction.SetLedFullSetup) {
+        ProtocolSlider("Duration", formState.immediateDurationSeconds, 1, 255, "seconds", CommandField.ImmediateDurationSeconds, onFormChange)
+    }
+    if (needsDateTime) {
+        DateTimeFields(formState, onFormChange, onUsePhoneTime)
+    }
+    if (selectedAction == ProtocolAction.SetLedSession) {
+        DurationUnitSelector(formState.durationUnit, onDurationUnitChange)
+        val maxDuration = if (formState.durationUnit == DurationUnit.Minutes) 1440 else 65535
+        ProtocolSlider(
+            label = "Session duration",
+            value = formState.scheduleDuration,
+            min = 1,
+            max = maxDuration,
+            suffix = formState.durationUnit.label,
+            field = CommandField.ScheduleDuration,
+            onFormChange = onFormChange
+        )
+    }
+}
+
+@Composable
+private fun DateTimeFields(
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit,
+    onUsePhoneTime: () -> Unit
+) {
+    Spacer(Modifier.height(4.dp))
+    MonthDaySelector(formState, onFormChange)
+    Spacer(Modifier.height(8.dp))
+    TimeSelector(formState, onFormChange)
+    ProtocolSlider("Second", formState.second, 0, 59, "seconds", CommandField.Second, onFormChange)
+    TextButton(onClick = onUsePhoneTime) {
+        Text("Use phone time")
+    }
+}
+
+@Composable
+private fun MonthDaySelector(
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit
+) {
+    val selectedMonth = formState.month.toIntOrNull()?.coerceIn(1, 12) ?: 1
+    val maxDay = daysInMonthForUi(selectedMonth)
+    val selectedDay = formState.day.toIntOrNull()?.coerceIn(1, maxDay) ?: 1
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        MenuSelector(
+            label = "Month",
+            value = monthName(selectedMonth),
+            options = (1..12).map { month -> monthName(month) to month.toString() },
+            onSelected = { value ->
+                onFormChange(CommandField.Month, value)
+                val newMaxDay = daysInMonthForUi(value.toInt())
+                if (selectedDay > newMaxDay) {
+                    onFormChange(CommandField.Day, newMaxDay.toString())
+                }
+            },
+            modifier = Modifier.weight(1.4f)
+        )
+        MenuSelector(
+            label = "Day",
+            value = selectedDay.toString(),
+            options = (1..maxDay).map { day -> day.toString() to day.toString() },
+            onSelected = { value -> onFormChange(CommandField.Day, value) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun TimeSelector(
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit
+) {
+    val context = LocalContext.current
+    val hour = formState.hour.toIntOrNull()?.coerceIn(0, 23) ?: 0
+    val minute = formState.minute.toIntOrNull()?.coerceIn(0, 59) ?: 0
+    OutlinedButton(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            TimePickerDialog(
+                context,
+                { _, selectedHour, selectedMinute ->
+                    onFormChange(CommandField.Hour, selectedHour.toString())
+                    onFormChange(CommandField.Minute, selectedMinute.toString())
+                },
+                hour,
+                minute,
+                true
+            ).show()
+        }
+    ) {
+        Text("Time: %02d:%02d".format(hour, minute))
+    }
+}
+
+@Composable
+private fun MenuSelector(
+    label: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    onSelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by androidx.compose.runtime.remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true },
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (text, optionValue) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        onSelected(optionValue)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DurationUnitSelector(
+    durationUnit: DurationUnit,
+    onDurationUnitChange: (DurationUnit) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DurationUnit.entries.forEach { unit ->
+            if (unit == durationUnit) {
+                Button(onClick = { onDurationUnitChange(unit) }) {
+                    Text(unit.label)
+                }
+            } else {
+                OutlinedButton(onClick = { onDurationUnitChange(unit) }) {
+                    Text(unit.label)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProtocolSlider(
+    label: String,
+    value: String,
+    min: Int,
+    max: Int,
+    suffix: String,
+    field: CommandField,
+    onFormChange: (CommandField, String) -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth()
+) {
+    val intValue = value.toIntOrNull()?.coerceIn(min, max) ?: min
+    val valueLabel = if (suffix.isBlank()) intValue.toString() else "$intValue $suffix"
+    Column(modifier = modifier.padding(top = 10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(valueLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(
+            value = intValue.toFloat(),
+            onValueChange = { sliderValue -> onFormChange(field, sliderValue.toInt().coerceIn(min, max).toString()) },
+            valueRange = min.toFloat()..max.toFloat(),
+            steps = if ((max - min) <= 200) (max - min - 1).coerceAtLeast(0) else 0
+        )
+    }
+}
+
+@Composable
+private fun ResponseCard(response: NfcProtocolResponse?) {
+    AppCard {
+        SectionTitle("Decoded response")
+        Spacer(Modifier.height(12.dp))
+        if (response == null) {
+            EmptyState("Tap the tag after MCU processing to show the decoded response here.")
+        } else {
+            Text(
+                text = response.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = response.summary(),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Spacer(Modifier.height(10.dp))
+            response.details().forEach { (label, value) ->
+                DetailRow(label, value)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsCard(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    tagInfo: NfcTagInfo?,
+    lastCommandSummary: String?,
+    lastCommandHex: String?,
+    lastResponseRawText: String?,
+    decodedResponse: NfcProtocolResponse?
+) {
+    AppCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onExpandedChange(!expanded) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionTitle("Diagnostics")
+            Text(if (expanded) "Hide" else "Show", color = MaterialTheme.colorScheme.primary)
+        }
+        if (expanded) {
+            Spacer(Modifier.height(12.dp))
+            DetailRow("Last command", lastCommandSummary ?: "None")
+            DetailRow("Command hex", lastCommandHex?.chunked(2)?.joinToString(" ") ?: "None")
+            DetailRow("Raw response text", lastResponseRawText ?: "None")
+            DetailRow("Decoded response hex", decodedResponse?.rawHex?.chunked(2)?.joinToString(" ") ?: "None")
+            if (tagInfo == null) {
+                DetailRow("Tag", "No tag scanned")
+            } else {
+                DetailRow("UID", tagInfo.id)
+                DetailRow("Technologies", tagInfo.technologies.joinToString())
+                DetailRow("Writable", tagInfo.isWritable?.yesNo() ?: "Unknown")
+                DetailRow("Max size", tagInfo.maxSizeBytes?.let { "$it bytes" } ?: "Unknown")
+                DetailRow("Current size", tagInfo.messageSizeBytes?.let { "$it bytes" } ?: "Unknown")
+            }
         }
     }
 }
@@ -405,82 +1063,6 @@ private fun BannerCard(banner: UiBanner) {
 }
 
 @Composable
-private fun TagDetailsCard(tagInfo: NfcTagInfo?) {
-    AppCard {
-        SectionTitle("Tag details")
-        Spacer(Modifier.height(12.dp))
-        if (tagInfo == null) {
-            EmptyState("No tag scanned yet.")
-        } else {
-            DetailRow("UID", tagInfo.id)
-            DetailRow("Technologies", tagInfo.technologies.joinToString())
-            DetailRow("Writable", tagInfo.isWritable?.yesNo() ?: "Unknown")
-            DetailRow("Max size", tagInfo.maxSizeBytes?.let { "$it bytes" } ?: "Unknown")
-            DetailRow("Current size", tagInfo.messageSizeBytes?.let { "$it bytes" } ?: "Unknown")
-        }
-    }
-}
-
-@Composable
-private fun ReadTextCard(readText: String) {
-    AppCard {
-        SectionTitle("Read text")
-        Spacer(Modifier.height(12.dp))
-        if (readText.isBlank()) {
-            EmptyState("Tap a tag to show NDEF text here.")
-        } else {
-            Text(
-                text = readText,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
-private fun WriteTextCard(
-    writeText: String,
-    isWriteArmed: Boolean,
-    canWrite: Boolean,
-    onWriteTextChange: (String) -> Unit,
-    onArmWrite: () -> Unit,
-    onCancelWrite: () -> Unit
-) {
-    AppCard {
-        SectionTitle("Write text")
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = writeText,
-            onValueChange = onWriteTextChange,
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 4,
-            label = { Text("NDEF text payload") },
-            supportingText = { Text("${writeText.toByteArray().size} UTF-8 bytes before NDEF overhead") }
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = onArmWrite,
-                modifier = Modifier.weight(1f),
-                enabled = canWrite && !isWriteArmed,
-                colors = ButtonDefaults.buttonColors()
-            ) {
-                Text("Write to tag", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (isWriteArmed) {
-                OutlinedButton(onClick = onCancelWrite) {
-                    Text("Cancel")
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun AppCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -506,7 +1088,7 @@ private fun DetailRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Top
     ) {
@@ -554,6 +1136,32 @@ private fun StatusDot(color: Color) {
 
 private fun Boolean.yesNo(): String = if (this) "Yes" else "No"
 
+private fun monthName(month: Int): String {
+    return listOf(
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December"
+    )[month.coerceIn(1, 12) - 1]
+}
+
+private fun daysInMonthForUi(month: Int): Int {
+    return when (month) {
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        4, 6, 9, 11 -> 30
+        2 -> 28
+        else -> 31
+    }
+}
+
 @Preview(showBackground = true)
 @Composable
 private fun NfcDashboardPreview() {
@@ -561,7 +1169,28 @@ private fun NfcDashboardPreview() {
         NfcDashboard(
             nfcAvailability = NfcAvailability.Available,
             isWriteArmed = false,
-            banner = UiBanner.Success("Read 1 text record."),
+            banner = UiBanner.Success("Battery voltage is 3810 mV."),
+            selectedAction = ProtocolAction.ReadMcuTime,
+            onSelectedActionChange = {},
+            formState = CommandFormState(
+                ledId = "0",
+                currentMa = "20",
+                frequencyHz = "20",
+                dutyPercent = "10",
+                immediateDurationSeconds = "15",
+                slot = "0",
+                month = "8",
+                day = "4",
+                hour = "11",
+                minute = "0",
+                second = "0",
+                scheduleDuration = "15",
+                durationUnit = DurationUnit.Minutes
+            ),
+            onFormChange = { _, _ -> },
+            onUsePhoneTime = {},
+            onDurationUnitChange = {},
+            decodedResponse = NfcProtocolResponse.BatteryVoltage(3810, "900EE2"),
             tagInfo = NfcTagInfo(
                 id = "E0:02:12:34:56:78:90:AB",
                 technologies = listOf("NfcV", "Ndef"),
@@ -569,9 +1198,11 @@ private fun NfcDashboardPreview() {
                 maxSizeBytes = 512,
                 messageSizeBytes = 38
             ),
-            readText = "Hello from ST25DV04KC",
-            writeText = "New NFC payload",
-            onWriteTextChange = {},
+            lastCommandSummary = "Read battery voltage",
+            lastCommandHex = "10",
+            lastResponseRawText = "900EE2",
+            diagnosticsExpanded = false,
+            onDiagnosticsExpandedChange = {},
             onArmWrite = {},
             onCancelWrite = {},
             onOpenNfcSettings = {}
