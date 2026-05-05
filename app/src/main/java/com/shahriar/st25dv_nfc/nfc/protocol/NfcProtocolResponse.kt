@@ -49,9 +49,9 @@ sealed class NfcProtocolResponse(
     fun details(): List<Pair<String, String>> = when (this) {
         is BatteryVoltage -> listOf("Voltage" to "$millivolts mV")
         is LedStatus -> listOf(
-            "LED0 current code" to byteText(led0CurrentCode),
+            "LED0 current setting" to led0CurrentCode.toString(),
             "LED0 enabled" to led0Enabled.yesNo(),
-            "LED1 current code" to byteText(led1CurrentCode),
+            "LED1 current setting" to led1CurrentCode.toString(),
             "LED1 enabled" to led1Enabled.yesNo()
         )
         is RtcTime -> listOf("RTC time" to "%02d/%02d %02d:%02d:%02d".format(month, day, hour, minute, second))
@@ -68,8 +68,7 @@ sealed class NfcProtocolResponse(
             "Reason" to errorMeaning(errorCode)
         )
         is Unknown -> listOf(
-            "Response code" to byteText(responseCode),
-            "Payload bytes" to payload.joinToString(" ") { byteText(it) }
+            "Details" to "Raw response is available in Diagnostics."
         )
         is Malformed -> listOf("Reason" to reason)
     }
@@ -84,7 +83,7 @@ sealed class NfcProtocolResponse(
         }
         is Ack -> "Command succeeded."
         is Error -> "Command failed: ${errorMeaning(errorCode)}."
-        is Unknown -> "Response code ${byteText(responseCode)} is not in the Android protocol table."
+        is Unknown -> "This response is not in the Android protocol table."
         is Malformed -> "This NDEF text is not a valid protocol response."
     }
 
@@ -104,7 +103,7 @@ sealed class NfcProtocolResponse(
             0x32 -> "schedule status read failed"
             0x33 -> "stop active LED failed"
             0x34 -> "clear all sessions failed"
-            else -> "firmware error ${byteText(errorCode)}"
+            else -> "unrecognized firmware error"
         }
 
         private fun activeLedText(mask: Int): String {

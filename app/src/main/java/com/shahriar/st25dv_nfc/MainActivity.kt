@@ -1,6 +1,5 @@
 package com.shahriar.st25dv_nfc
 
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.nfc.NfcAdapter
 import android.nfc.Tag
@@ -26,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -51,8 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -64,6 +65,7 @@ import com.shahriar.st25dv_nfc.nfc.NfcWriteResult
 import com.shahriar.st25dv_nfc.nfc.protocol.DurationUnit
 import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolCodec
 import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolCommand
+import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolInputMapper
 import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolResponse
 import com.shahriar.st25dv_nfc.nfc.protocol.ProtocolAction
 import com.shahriar.st25dv_nfc.ui.theme.ST25DV_NFC_AndroidTheme
@@ -75,7 +77,7 @@ class MainActivity : ComponentActivity() {
     private var nfcAvailability by mutableStateOf(NfcAvailability.Unavailable)
     private var isWriteArmed by mutableStateOf(false)
     private var selectedAction by mutableStateOf(ProtocolAction.ReadMcuTime)
-    private var durationUnit by mutableStateOf(DurationUnit.Minutes)
+    private var durationUnit by mutableStateOf(DurationUnit.Seconds)
     private var tagInfo by mutableStateOf<NfcTagInfo?>(null)
     private var decodedResponse by mutableStateOf<NfcProtocolResponse?>(null)
     private var lastCommandSummary by mutableStateOf<String?>(null)
@@ -86,18 +88,19 @@ class MainActivity : ComponentActivity() {
         UiBanner.Info("Choose a command, write it to the tag, then rescan after MCU processing.")
     )
 
-    private var ledId by mutableStateOf("0")
+    private var ledId by mutableStateOf("1")
     private var currentMa by mutableStateOf("20")
     private var frequencyHz by mutableStateOf("20")
     private var dutyPercent by mutableStateOf("10")
     private var immediateDurationSeconds by mutableStateOf("15")
-    private var slot by mutableStateOf("0")
+    private var slot by mutableStateOf("1")
     private var month by mutableStateOf("8")
     private var day by mutableStateOf("4")
     private var hour by mutableStateOf("11")
     private var minute by mutableStateOf("0")
     private var second by mutableStateOf("0")
     private var scheduleDuration by mutableStateOf("15")
+    private var scheduleDurationSeconds by mutableStateOf("0")
 
     @Volatile
     private var armedWriteText: String? = null
@@ -303,6 +306,7 @@ class MainActivity : ComponentActivity() {
             minute = minute,
             second = second,
             scheduleDuration = scheduleDuration,
+            scheduleDurationSeconds = scheduleDurationSeconds,
             durationUnit = durationUnit
         )
     }
@@ -322,6 +326,7 @@ class MainActivity : ComponentActivity() {
             CommandField.Minute -> minute = sanitized
             CommandField.Second -> second = sanitized
             CommandField.ScheduleDuration -> scheduleDuration = sanitized
+            CommandField.ScheduleDurationSeconds -> scheduleDurationSeconds = sanitized
         }
     }
 
@@ -349,12 +354,13 @@ class MainActivity : ComponentActivity() {
                 )
                 ProtocolAction.ReadScheduleStatus -> NfcProtocolCommand.ReadScheduleStatus
                 ProtocolAction.SetLedSession -> {
-                    val durationValue = intField("duration", scheduleDuration, 1, 65535)
-                    val seconds = if (durationUnit == DurationUnit.Minutes) durationValue * 60 else durationValue
-                    require(seconds <= 86400) { "Duration must be 86400 seconds or less after unit conversion." }
+                    val durationSeconds = NfcProtocolInputMapper.mmSsToSeconds(
+                        minutes = intField("duration minutes", scheduleDuration, 0, 1440),
+                        seconds = intField("duration seconds", scheduleDurationSeconds, 0, 59)
+                    )
                     NfcProtocolCommand.SetLedSession(
-                        slot = intField("slot", slot, 0, 7),
-                        ledId = intField("LED", ledId, 0, 2),
+                        slot = NfcProtocolInputMapper.displaySlotToPayload(intField("slot", slot, 1, 8)),
+                        ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
                         month = intField("month", month, 1, 12),
                         day = intField("day", day, 1, daysInMonth(intField("month", month, 1, 12))),
                         hour = intField("hour", hour, 0, 23),
@@ -363,28 +369,28 @@ class MainActivity : ComponentActivity() {
                         currentMa = intField("LED current", currentMa, 0, 30),
                         frequencyHz = intField("frequency", frequencyHz, 1, 100),
                         dutyPercent = intField("duty", dutyPercent, 1, 99),
-                        durationValue = durationValue,
-                        durationUnit = durationUnit
+                        durationValue = durationSeconds,
+                        durationUnit = DurationUnit.Seconds
                     )
                 }
                 ProtocolAction.ClearSession -> NfcProtocolCommand.ClearSession(
-                    slot = intField("slot", slot, 0, 7)
+                    slot = NfcProtocolInputMapper.displaySlotToPayload(intField("slot", slot, 1, 8))
                 )
                 ProtocolAction.StopActiveLed -> NfcProtocolCommand.StopActiveLed(
-                    ledId = intField("LED", ledId, 0, 2)
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3))
                 )
                 ProtocolAction.ClearAllSessions -> NfcProtocolCommand.ClearAllSessions
                 ProtocolAction.SetLedCurrent -> NfcProtocolCommand.SetLedCurrent(
-                    ledId = intField("LED", ledId, 0, 2),
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
                     currentMa = intField("LED current", currentMa, 0, 30)
                 )
                 ProtocolAction.SetLedPulse -> NfcProtocolCommand.SetLedPulse(
-                    ledId = intField("LED", ledId, 0, 2),
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
                     frequencyHz = intField("frequency", frequencyHz, 1, 100),
                     dutyPercent = intField("duty", dutyPercent, 1, 99)
                 )
                 ProtocolAction.SetLedFullSetup -> NfcProtocolCommand.SetLedFullSetup(
-                    ledId = intField("LED", ledId, 0, 2),
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
                     currentMa = intField("LED current", currentMa, 0, 30),
                     frequencyHz = intField("frequency", frequencyHz, 1, 100),
                     dutyPercent = intField("duty", dutyPercent, 1, 99),
@@ -440,6 +446,7 @@ private data class CommandFormState(
     val minute: String,
     val second: String,
     val scheduleDuration: String,
+    val scheduleDurationSeconds: String,
     val durationUnit: DurationUnit
 )
 
@@ -455,7 +462,8 @@ private enum class CommandField {
     Hour,
     Minute,
     Second,
-    ScheduleDuration
+    ScheduleDuration,
+    ScheduleDurationSeconds
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -614,6 +622,12 @@ private fun CommandCard(
         CommandActionList(selectedAction, onSelectedActionChange)
         Spacer(Modifier.height(12.dp))
         Text(
+            text = "Selected: ${selectedAction.label}",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
             text = selectedAction.description,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -651,6 +665,7 @@ private fun CommandActionList(
     selectedAction: ProtocolAction,
     onSelectedActionChange: (ProtocolAction) -> Unit
 ) {
+    var expandedGroups by androidx.compose.runtime.remember { mutableStateOf<Set<String>>(emptySet()) }
     val groups = listOf(
         "Power" to listOf(ProtocolAction.SetChargerCurrent, ProtocolAction.ReadBatteryVoltage),
         "RTC" to listOf(ProtocolAction.ReadMcuTime, ProtocolAction.SetMcuTime),
@@ -666,19 +681,49 @@ private fun CommandActionList(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         groups.forEach { (groupName, actions) ->
-            Text(
-                text = groupName,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                actions.forEach { action ->
-                    CommandActionRow(
-                        action = action,
-                        selected = action == selectedAction,
-                        onClick = { onSelectedActionChange(action) }
+            val expanded = groupName in expandedGroups
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        expandedGroups = if (expanded) {
+                            expandedGroups - groupName
+                        } else {
+                            expandedGroups + groupName
+                        }
+                    },
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = groupName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    Text(
+                        text = if (expanded) "Collapse" else "Expand",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            if (expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    actions.forEach { action ->
+                        CommandActionRow(
+                            action = action,
+                            selected = action == selectedAction,
+                            onClick = {
+                                expandedGroups = expandedGroups + groupName
+                                onSelectedActionChange(action)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -757,10 +802,24 @@ private fun CommandParameterPanel(
     }
 
     if (needsSlot) {
-        ProtocolSlider("Slot", formState.slot, 0, 7, "", CommandField.Slot, onFormChange)
+        DiscreteMenuSelector(
+            label = "Slot",
+            value = formState.slot,
+            values = 1..8,
+            valueLabel = { "Slot $it" },
+            field = CommandField.Slot,
+            onFormChange = onFormChange
+        )
     }
     if (needsLed) {
-        ProtocolSlider("LED", formState.ledId, 0, 2, "", CommandField.LedId, onFormChange)
+        DiscreteMenuSelector(
+            label = "LED",
+            value = formState.ledId,
+            values = 1..3,
+            valueLabel = { "LED $it" },
+            field = CommandField.LedId,
+            onFormChange = onFormChange
+        )
     }
     if (needsCurrent) {
         if (selectedAction == ProtocolAction.SetChargerCurrent) {
@@ -777,20 +836,15 @@ private fun CommandParameterPanel(
         ProtocolSlider("Duration", formState.immediateDurationSeconds, 1, 255, "seconds", CommandField.ImmediateDurationSeconds, onFormChange)
     }
     if (needsDateTime) {
-        DateTimeFields(formState, onFormChange, onUsePhoneTime)
+        DateTimeFields(
+            formState = formState,
+            onFormChange = onFormChange,
+            onUsePhoneTime = onUsePhoneTime,
+            showUsePhoneTime = selectedAction == ProtocolAction.SetMcuTime
+        )
     }
     if (selectedAction == ProtocolAction.SetLedSession) {
-        DurationUnitSelector(formState.durationUnit, onDurationUnitChange)
-        val maxDuration = if (formState.durationUnit == DurationUnit.Minutes) 1440 else 65535
-        ProtocolSlider(
-            label = "Session duration",
-            value = formState.scheduleDuration,
-            min = 1,
-            max = maxDuration,
-            suffix = formState.durationUnit.label,
-            field = CommandField.ScheduleDuration,
-            onFormChange = onFormChange
-        )
+        DurationMmSsInput(formState, onFormChange)
     }
 }
 
@@ -798,15 +852,17 @@ private fun CommandParameterPanel(
 private fun DateTimeFields(
     formState: CommandFormState,
     onFormChange: (CommandField, String) -> Unit,
-    onUsePhoneTime: () -> Unit
+    onUsePhoneTime: () -> Unit,
+    showUsePhoneTime: Boolean
 ) {
     Spacer(Modifier.height(4.dp))
     MonthDaySelector(formState, onFormChange)
     Spacer(Modifier.height(8.dp))
-    TimeSelector(formState, onFormChange)
-    ProtocolSlider("Second", formState.second, 0, 59, "seconds", CommandField.Second, onFormChange)
-    TextButton(onClick = onUsePhoneTime) {
-        Text("Use phone time")
+    TimeHmsSelector(formState, onFormChange)
+    if (showUsePhoneTime) {
+        TextButton(onClick = onUsePhoneTime) {
+            Text("Use phone time")
+        }
     }
 }
 
@@ -847,30 +903,99 @@ private fun MonthDaySelector(
 }
 
 @Composable
-private fun TimeSelector(
+private fun TimeHmsSelector(
     formState: CommandFormState,
     onFormChange: (CommandField, String) -> Unit
 ) {
-    val context = LocalContext.current
     val hour = formState.hour.toIntOrNull()?.coerceIn(0, 23) ?: 0
     val minute = formState.minute.toIntOrNull()?.coerceIn(0, 59) ?: 0
-    OutlinedButton(
+    val second = formState.second.toIntOrNull()?.coerceIn(0, 59) ?: 0
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        onClick = {
-            TimePickerDialog(
-                context,
-                { _, selectedHour, selectedMinute ->
-                    onFormChange(CommandField.Hour, selectedHour.toString())
-                    onFormChange(CommandField.Minute, selectedMinute.toString())
-                },
-                hour,
-                minute,
-                true
-            ).show()
-        }
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Time: %02d:%02d".format(hour, minute))
+        MenuSelector(
+            label = "Hour",
+            value = "%02d".format(hour),
+            options = (0..23).map { "%02d".format(it) to it.toString() },
+            onSelected = { value -> onFormChange(CommandField.Hour, value) },
+            modifier = Modifier.weight(1f)
+        )
+        MenuSelector(
+            label = "Minute",
+            value = "%02d".format(minute),
+            options = (0..59).map { "%02d".format(it) to it.toString() },
+            onSelected = { value -> onFormChange(CommandField.Minute, value) },
+            modifier = Modifier.weight(1f)
+        )
+        MenuSelector(
+            label = "Second",
+            value = "%02d".format(second),
+            options = (0..59).map { "%02d".format(it) to it.toString() },
+            onSelected = { value -> onFormChange(CommandField.Second, value) },
+            modifier = Modifier.weight(1f)
+        )
     }
+}
+
+@Composable
+private fun DiscreteMenuSelector(
+    label: String,
+    value: String,
+    values: IntRange,
+    valueLabel: (Int) -> String,
+    field: CommandField,
+    onFormChange: (CommandField, String) -> Unit
+) {
+    val selectedValue = value.toIntOrNull()?.coerceIn(values.first, values.last) ?: values.first
+    MenuSelector(
+        label = label,
+        value = valueLabel(selectedValue),
+        options = values.map { valueLabel(it) to it.toString() },
+        onSelected = { selected -> onFormChange(field, selected) }
+    )
+}
+
+@Composable
+private fun DurationMmSsInput(
+    formState: CommandFormState,
+    onFormChange: (CommandField, String) -> Unit
+) {
+    val minutes = formState.scheduleDuration.toIntOrNull()?.coerceIn(0, 1440) ?: 0
+    val seconds = formState.scheduleDurationSeconds.toIntOrNull()?.coerceIn(0, 59) ?: 0
+    Text(
+        text = "Stimulation duration",
+        modifier = Modifier.padding(top = 10.dp),
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedTextField(
+            value = formState.scheduleDuration,
+            onValueChange = { value -> onFormChange(CommandField.ScheduleDuration, value) },
+            modifier = Modifier.weight(1f),
+            label = { Text("Minutes") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = formState.scheduleDurationSeconds,
+            onValueChange = { value -> onFormChange(CommandField.ScheduleDurationSeconds, value) },
+            modifier = Modifier.weight(1f),
+            label = { Text("Seconds") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true
+        )
+    }
+    Text(
+        text = "MM:SS = %02d:%02d".format(minutes, seconds),
+        modifier = Modifier.padding(top = 6.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 @Composable
@@ -1173,19 +1298,20 @@ private fun NfcDashboardPreview() {
             selectedAction = ProtocolAction.ReadMcuTime,
             onSelectedActionChange = {},
             formState = CommandFormState(
-                ledId = "0",
+                ledId = "1",
                 currentMa = "20",
                 frequencyHz = "20",
                 dutyPercent = "10",
                 immediateDurationSeconds = "15",
-                slot = "0",
+                slot = "1",
                 month = "8",
                 day = "4",
                 hour = "11",
                 minute = "0",
                 second = "0",
                 scheduleDuration = "15",
-                durationUnit = DurationUnit.Minutes
+                scheduleDurationSeconds = "0",
+                durationUnit = DurationUnit.Seconds
             ),
             onFormChange = { _, _ -> },
             onUsePhoneTime = {},

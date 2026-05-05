@@ -53,6 +53,20 @@ class NfcProtocolCodecTest {
                 durationValue = 15,
                 durationUnit = DurationUnit.Minutes
             ) to "300000080411000014140A000F01",
+            NfcProtocolCommand.SetLedSession(
+                slot = NfcProtocolInputMapper.displaySlotToPayload(1),
+                ledId = NfcProtocolInputMapper.displayLedToPayload(1),
+                month = 8,
+                day = 4,
+                hour = 11,
+                minute = 0,
+                second = 0,
+                currentMa = 20,
+                frequencyHz = 20,
+                dutyPercent = 10,
+                durationValue = NfcProtocolInputMapper.mmSsToSeconds(15, 0),
+                durationUnit = DurationUnit.Seconds
+            ) to "300000080411000014140A038400",
             NfcProtocolCommand.ClearSession(5) to "3105",
             NfcProtocolCommand.ReadScheduleStatus to "32",
             NfcProtocolCommand.StopActiveLed(2) to "3302",
