@@ -6,6 +6,7 @@ import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.Ndef
+import android.os.SystemClock
 import java.io.IOException
 
 data class NfcTagInfo(
@@ -98,6 +99,24 @@ object NfcTextTag {
         } finally {
             ndef.closeQuietly()
         }
+    }
+
+    fun awaitUpdatedTextRecord(
+        tag: Tag,
+        commandText: String,
+        timeoutMs: Long = NfcResponseAwaiter.DEFAULT_TIMEOUT_MS,
+        pollIntervalMs: Long = NfcResponseAwaiter.DEFAULT_POLL_INTERVAL_MS,
+        initialDelayMs: Long = NfcResponseAwaiter.DEFAULT_INITIAL_DELAY_MS
+    ): NfcResponseAwaitResult {
+        return NfcResponseAwaiter.awaitUpdatedTextRecord(
+            commandText = commandText,
+            timeoutMs = timeoutMs,
+            pollIntervalMs = pollIntervalMs,
+            initialDelayMs = initialDelayMs,
+            readTextRecords = { readTextRecords(tag) },
+            elapsedRealtimeMs = SystemClock::elapsedRealtime,
+            sleepMs = SystemClock::sleep
+        )
     }
 
     private fun decodeTextRecord(record: NdefRecord): String? {

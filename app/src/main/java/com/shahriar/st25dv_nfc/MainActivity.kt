@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.shahriar.st25dv_nfc.nfc.NfcReadResult
+import com.shahriar.st25dv_nfc.nfc.NfcResponseAwaitResult
 import com.shahriar.st25dv_nfc.nfc.NfcTagInfo
 import com.shahriar.st25dv_nfc.nfc.NfcTextRead
 import com.shahriar.st25dv_nfc.nfc.NfcTextTag
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
     private val nfcAdapter: NfcAdapter? by lazy { NfcAdapter.getDefaultAdapter(this) }
 
     private var nfcAvailability by mutableStateOf(NfcAvailability.Unavailable)
-    private var isWriteArmed by mutableStateOf(false)
+    private var nfcFlowState by mutableStateOf(NfcFlowState.Idle)
     private var selectedAction by mutableStateOf(ProtocolAction.ReadMcuTime)
     private var durationUnit by mutableStateOf(DurationUnit.Seconds)
     private var tagInfo by mutableStateOf<NfcTagInfo?>(null)
@@ -85,7 +86,7 @@ class MainActivity : ComponentActivity() {
     private var lastResponseRawText by mutableStateOf<String?>(null)
     private var diagnosticsExpanded by mutableStateOf(false)
     private var banner by mutableStateOf<UiBanner>(
-        UiBanner.Info("Choose a command, write it to the tag, then rescan after MCU processing.")
+        UiBanner.Info("Choose a command, write it to the tag, then keep the phone steady for the MCU response.")
     )
 
     private var ledId by mutableStateOf("1")
@@ -105,6 +106,11 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var armedWriteText: String? = null
 
+    private val nfcOperationLock = Any()
+
+    @Volatile
+    private var isWriteThenReadInProgress: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -114,7 +120,7 @@ class MainActivity : ComponentActivity() {
             ST25DV_NFC_AndroidTheme {
                 NfcDashboard(
                     nfcAvailability = nfcAvailability,
-                    isWriteArmed = isWriteArmed,
+                    nfcFlowState = nfcFlowState,
                     banner = banner,
                     selectedAction = selectedAction,
                     onSelectedActionChange = { selectedAction = it },
@@ -174,16 +180,45 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onTagDiscovered(tag: Tag) {
-        val textForWrite = armedWriteText
-        if (textForWrite != null) {
-            armedWriteText = null
-            runOnUiThread {
-                isWriteArmed = false
-                banner = UiBanner.Info("Writing command. Keep the phone on the tag.")
+        var shouldSkipTag = false
+        val textForWrite = synchronized(nfcOperationLock) {
+            if (isWriteThenReadInProgress) {
+                shouldSkipTag = true
+                null
+            } else {
+                val pendingText = armedWriteText
+                if (pendingText != null) {
+                    armedWriteText = null
+                    isWriteThenReadInProgress = true
+                }
+                pendingText
             }
+        }
+        if (shouldSkipTag) return
 
-            val result = NfcTextTag.writeTextRecord(tag, textForWrite)
-            runOnUiThread { handleWriteResult(result) }
+        if (textForWrite != null) {
+            try {
+                runOnUiThread {
+                    nfcFlowState = NfcFlowState.Writing
+                    banner = UiBanner.Info("Writing command. Keep the phone on the tag.")
+                }
+
+                when (val result = NfcTextTag.writeTextRecord(tag, textForWrite)) {
+                    is NfcWriteResult.Success -> {
+                        runOnUiThread { handleWriteResult(result) }
+                        val awaitResult = NfcTextTag.awaitUpdatedTextRecord(
+                            tag = tag,
+                            commandText = textForWrite
+                        )
+                        runOnUiThread { handleResponseAwaitResult(awaitResult) }
+                    }
+                    else -> runOnUiThread { handleWriteResult(result) }
+                }
+            } finally {
+                synchronized(nfcOperationLock) {
+                    isWriteThenReadInProgress = false
+                }
+            }
             return
         }
 
@@ -194,6 +229,9 @@ class MainActivity : ComponentActivity() {
     private fun armCommandWrite() {
         refreshNfcAvailability()
         when {
+            nfcFlowState != NfcFlowState.Idle || isWriteThenReadInProgress -> {
+                banner = UiBanner.Info("Finish the current NFC operation before writing another command.")
+            }
             nfcAvailability == NfcAvailability.Unavailable -> {
                 banner = UiBanner.Error("This phone does not report NFC hardware.")
             }
@@ -210,17 +248,17 @@ class MainActivity : ComponentActivity() {
                 val command = commandResult.getOrThrow()
                 val commandHex = NfcProtocolCodec.encodeCommand(command)
                 armedWriteText = commandHex
-                isWriteArmed = true
+                nfcFlowState = NfcFlowState.WriteArmed
                 lastCommandSummary = command.summary()
                 lastCommandHex = commandHex
-                banner = UiBanner.Info("Ready to write ${command.title}. Tap the ST25DV04KC tag now.")
+                banner = UiBanner.Info("Ready to write ${command.title}. Tap and hold the phone on the ST25DV04KC tag.")
             }
         }
     }
 
     private fun cancelWrite() {
         armedWriteText = null
-        isWriteArmed = false
+        nfcFlowState = NfcFlowState.Idle
         banner = UiBanner.Info("Write cancelled. Tap a tag anytime to read its latest response.")
     }
 
@@ -262,28 +300,53 @@ class MainActivity : ComponentActivity() {
         when (result) {
             is NfcWriteResult.Success -> {
                 tagInfo = result.read.tagInfo
-                banner = UiBanner.Success("Command written. Wait for MCU processing, then tap the tag again to read the response.")
+                nfcFlowState = NfcFlowState.AwaitingResponse
+                banner = UiBanner.Info("Command written. Keep the phone on the tag while the MCU writes the response.")
             }
             NfcWriteResult.EmptyText -> {
+                nfcFlowState = NfcFlowState.Idle
                 banner = UiBanner.Error("No command was prepared.")
             }
             is NfcWriteResult.Unsupported -> {
                 tagInfo = result.tagInfo
+                nfcFlowState = NfcFlowState.Idle
                 banner = UiBanner.Error("This tag is not NDEF-formatted, so it was not written.")
             }
             is NfcWriteResult.NotWritable -> {
                 tagInfo = result.tagInfo
+                nfcFlowState = NfcFlowState.Idle
                 banner = UiBanner.Error("This tag reports NDEF data, but it is not writable.")
             }
             is NfcWriteResult.PayloadTooLarge -> {
                 tagInfo = result.tagInfo
+                nfcFlowState = NfcFlowState.Idle
                 banner = UiBanner.Error(
                     "Command record is ${result.payloadSizeBytes} bytes, but the tag allows ${result.maxSizeBytes} bytes."
                 )
             }
             is NfcWriteResult.Error -> {
                 tagInfo = result.tagInfo
+                nfcFlowState = NfcFlowState.Idle
                 banner = UiBanner.Error(result.message)
+            }
+        }
+    }
+
+    private fun handleResponseAwaitResult(result: NfcResponseAwaitResult) {
+        nfcFlowState = NfcFlowState.Idle
+        when (result) {
+            is NfcResponseAwaitResult.Success -> handleReadResult(NfcReadResult.Success(result.read))
+            is NfcResponseAwaitResult.Timeout -> {
+                result.lastTagInfo?.let { tagInfo = it }
+                banner = UiBanner.Info(
+                    "No finished MCU response was detected within 10 seconds. You can scan again to read the latest tag contents."
+                )
+            }
+            is NfcResponseAwaitResult.Unsupported -> {
+                tagInfo = result.tagInfo
+                decodedResponse = null
+                lastResponseRawText = null
+                banner = UiBanner.Error("This tag is not exposed as an NDEF tag.")
             }
         }
     }
@@ -425,6 +488,13 @@ private enum class NfcAvailability {
     Unavailable
 }
 
+private enum class NfcFlowState {
+    Idle,
+    WriteArmed,
+    Writing,
+    AwaitingResponse
+}
+
 private sealed interface UiBanner {
     val message: String
 
@@ -470,7 +540,7 @@ private enum class CommandField {
 @Composable
 private fun NfcDashboard(
     nfcAvailability: NfcAvailability,
-    isWriteArmed: Boolean,
+    nfcFlowState: NfcFlowState,
     banner: UiBanner,
     selectedAction: ProtocolAction,
     onSelectedActionChange: (ProtocolAction) -> Unit,
@@ -519,7 +589,7 @@ private fun NfcDashboard(
         ) {
             ScanStatusCard(
                 nfcAvailability = nfcAvailability,
-                isWriteArmed = isWriteArmed,
+                nfcFlowState = nfcFlowState,
                 onOpenNfcSettings = onOpenNfcSettings
             )
             BannerCard(banner)
@@ -530,7 +600,7 @@ private fun NfcDashboard(
                 onFormChange = onFormChange,
                 onUsePhoneTime = onUsePhoneTime,
                 onDurationUnitChange = onDurationUnitChange,
-                isWriteArmed = isWriteArmed,
+                nfcFlowState = nfcFlowState,
                 canWrite = nfcAvailability == NfcAvailability.Available,
                 onArmWrite = onArmWrite,
                 onCancelWrite = onCancelWrite
@@ -552,9 +622,10 @@ private fun NfcDashboard(
 @Composable
 private fun ScanStatusCard(
     nfcAvailability: NfcAvailability,
-    isWriteArmed: Boolean,
+    nfcFlowState: NfcFlowState,
     onOpenNfcSettings: () -> Unit
 ) {
+    val isBusy = nfcFlowState != NfcFlowState.Idle
     AppCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -562,7 +633,7 @@ private fun ScanStatusCard(
         ) {
             StatusDot(
                 color = when {
-                    isWriteArmed -> MaterialTheme.colorScheme.primary
+                    isBusy -> MaterialTheme.colorScheme.primary
                     nfcAvailability == NfcAvailability.Available -> Color(0xFF16A34A)
                     else -> MaterialTheme.colorScheme.error
                 }
@@ -571,7 +642,9 @@ private fun ScanStatusCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        isWriteArmed -> "Command write armed"
+                        nfcFlowState == NfcFlowState.WriteArmed -> "Command write armed"
+                        nfcFlowState == NfcFlowState.Writing -> "Writing command"
+                        nfcFlowState == NfcFlowState.AwaitingResponse -> "Waiting for MCU response"
                         nfcAvailability == NfcAvailability.Available -> "Ready to scan"
                         nfcAvailability == NfcAvailability.Disabled -> "NFC disabled"
                         else -> "NFC unavailable"
@@ -581,7 +654,9 @@ private fun ScanStatusCard(
                 )
                 Text(
                     text = when {
-                        isWriteArmed -> "Hold the phone steady on the tag."
+                        nfcFlowState == NfcFlowState.WriteArmed -> "Hold the phone steady on the tag."
+                        nfcFlowState == NfcFlowState.Writing -> "Writing NDEF. Keep the phone on the tag."
+                        nfcFlowState == NfcFlowState.AwaitingResponse -> "Keep the phone on the tag while the MCU writes the response."
                         nfcAvailability == NfcAvailability.Available -> "Tap the tag to read a response or write an armed command."
                         nfcAvailability == NfcAvailability.Disabled -> "Turn on NFC in Android settings."
                         else -> "This device cannot scan NFC tags."
@@ -596,7 +671,7 @@ private fun ScanStatusCard(
                 }
             }
         }
-        if (isWriteArmed) {
+        if (isBusy) {
             Spacer(Modifier.height(14.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
@@ -611,11 +686,12 @@ private fun CommandCard(
     onFormChange: (CommandField, String) -> Unit,
     onUsePhoneTime: () -> Unit,
     onDurationUnitChange: (DurationUnit) -> Unit,
-    isWriteArmed: Boolean,
+    nfcFlowState: NfcFlowState,
     canWrite: Boolean,
     onArmWrite: () -> Unit,
     onCancelWrite: () -> Unit
 ) {
+    val canArmWrite = canWrite && nfcFlowState == NfcFlowState.Idle
     AppCard {
         SectionTitle("Command")
         Spacer(Modifier.height(12.dp))
@@ -647,11 +723,11 @@ private fun CommandCard(
             Button(
                 onClick = onArmWrite,
                 modifier = Modifier.weight(1f),
-                enabled = canWrite && !isWriteArmed
+                enabled = canArmWrite
             ) {
                 Text("Write command to tag", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (isWriteArmed) {
+            if (nfcFlowState == NfcFlowState.WriteArmed) {
                 OutlinedButton(onClick = onCancelWrite) {
                     Text("Cancel")
                 }
@@ -1099,7 +1175,7 @@ private fun ResponseCard(response: NfcProtocolResponse?) {
         SectionTitle("Decoded response")
         Spacer(Modifier.height(12.dp))
         if (response == null) {
-            EmptyState("Tap the tag after MCU processing to show the decoded response here.")
+            EmptyState("Hold the phone on the tag after writing to show the MCU response here.")
         } else {
             Text(
                 text = response.title,
@@ -1293,7 +1369,7 @@ private fun NfcDashboardPreview() {
     ST25DV_NFC_AndroidTheme {
         NfcDashboard(
             nfcAvailability = NfcAvailability.Available,
-            isWriteArmed = false,
+            nfcFlowState = NfcFlowState.Idle,
             banner = UiBanner.Success("Battery voltage is 3810 mV."),
             selectedAction = ProtocolAction.ReadMcuTime,
             onSelectedActionChange = {},
