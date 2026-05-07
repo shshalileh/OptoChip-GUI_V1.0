@@ -113,7 +113,7 @@ object NfcTextTag {
             timeoutMs = timeoutMs,
             pollIntervalMs = pollIntervalMs,
             initialDelayMs = initialDelayMs,
-            readTextRecords = { readTextRecords(tag) },
+            readTextRecords = { Type5RawNdefReader.readTextRecords(tag) },
             elapsedRealtimeMs = SystemClock::elapsedRealtime,
             sleepMs = SystemClock::sleep
         )

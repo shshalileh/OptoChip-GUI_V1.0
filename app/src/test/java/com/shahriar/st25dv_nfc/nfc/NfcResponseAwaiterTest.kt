@@ -60,6 +60,30 @@ class NfcResponseAwaiterTest {
     }
 
     @Test
+    fun awaitUpdatedTextRecord_retriesMalformedRawMemoryUntilStableResponse() {
+        val clock = FakeClock()
+        val reads = mutableListOf(
+            success("20"),
+            NfcReadResult.Error(tagInfo, "Malformed raw Type 5 NDEF memory."),
+            success("900EE2"),
+            success("900EE2")
+        )
+
+        val result = NfcResponseAwaiter.awaitUpdatedTextRecord(
+            commandText = "20",
+            timeoutMs = 1_000L,
+            pollIntervalMs = 100L,
+            initialDelayMs = 0L,
+            readTextRecords = { reads.removeAt(0) },
+            elapsedRealtimeMs = clock::now,
+            sleepMs = clock::sleep
+        )
+
+        assertTrue(result is NfcResponseAwaitResult.Success)
+        assertEquals(listOf("900EE2"), (result as NfcResponseAwaitResult.Success).read.textRecords)
+    }
+
+    @Test
     fun awaitUpdatedTextRecord_timesOutWhenOnlyCommandTextIsRead() {
         val clock = FakeClock()
 

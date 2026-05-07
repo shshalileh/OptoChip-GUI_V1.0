@@ -339,7 +339,7 @@ class MainActivity : ComponentActivity() {
             is NfcResponseAwaitResult.Timeout -> {
                 result.lastTagInfo?.let { tagInfo = it }
                 banner = UiBanner.Info(
-                    "No finished MCU response was detected within 10 seconds. You can scan again to read the latest tag contents."
+                    "The MCU response was not visible while the phone was held on the tag. Lift and tap again to read the latest tag contents."
                 )
             }
             is NfcResponseAwaitResult.Unsupported -> {
