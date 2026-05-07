@@ -145,6 +145,51 @@ class NfcProtocolCodecTest {
             ),
             response.slotStates
         )
+        assertEquals(emptyList<ScheduledSession>(), response.scheduledSessions)
+        assertTrue(response.details().contains("Slot 1" to "Empty"))
+        assertTrue(response.details().contains("Slot 8" to "Empty"))
+    }
+
+    @Test
+    fun decodeResponse_decodesExtendedScheduleStatusWithScheduledTimes() {
+        val response = NfcProtocolCodec.decodeResponse(
+            "B0 03 01 02 01 01 02 00 01 08 04 11 00 00 04 05 12 31 23 59 58"
+        )
+
+        assertTrue(response is NfcProtocolResponse.ScheduleStatus)
+        response as NfcProtocolResponse.ScheduleStatus
+        assertEquals(0x03, response.activeMask)
+        assertEquals(true, response.nextValid)
+        assertEquals(2, response.nextSlot)
+        assertEquals(true, response.tableValid)
+        assertEquals(SessionState.Scheduled, response.slotStates[0])
+        assertEquals(SessionState.Empty, response.slotStates[1])
+        assertEquals(SessionState.Error, response.slotStates[4])
+        assertEquals(
+            listOf(
+                ScheduledSession(
+                    slot = 0,
+                    state = SessionState.Scheduled,
+                    month = 8,
+                    day = 4,
+                    hour = 11,
+                    minute = 0,
+                    second = 0
+                ),
+                ScheduledSession(
+                    slot = 4,
+                    state = SessionState.Error,
+                    month = 12,
+                    day = 31,
+                    hour = 23,
+                    minute = 59,
+                    second = 58
+                )
+            ),
+            response.scheduledSessions
+        )
+        assertTrue(response.details().contains("Slot 1" to "Scheduled at 08/04 11:00:00"))
+        assertTrue(response.details().contains("Slot 5" to "Error at 12/31 23:59:58"))
     }
 
     @Test
@@ -152,6 +197,8 @@ class NfcProtocolCodecTest {
         assertTrue(NfcProtocolCodec.decodeResponse("A008041A0000") is NfcProtocolResponse.Malformed)
         assertTrue(NfcProtocolCodec.decodeResponse("ZZ") is NfcProtocolResponse.Malformed)
         assertTrue(NfcProtocolCodec.decodeResponse("A") is NfcProtocolResponse.Malformed)
+        assertTrue(NfcProtocolCodec.decodeResponse("B000000001010100017A04110000") is NfcProtocolResponse.Malformed)
+        assertTrue(NfcProtocolCodec.decodeResponse("B000000001010108010804110000") is NfcProtocolResponse.Malformed)
         assertTrue(NfcProtocolCodec.decodeResponse("EF0102") is NfcProtocolResponse.Unknown)
     }
 }

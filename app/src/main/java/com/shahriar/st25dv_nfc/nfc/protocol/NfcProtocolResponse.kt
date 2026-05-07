@@ -31,6 +31,7 @@ sealed class NfcProtocolResponse(
         val nextSlot: Int,
         val tableValid: Boolean,
         val slotStates: List<SessionState>,
+        val scheduledSessions: List<ScheduledSession>,
         val raw: String
     ) : NfcProtocolResponse(0xB0, raw, "Schedule status")
 
@@ -58,9 +59,15 @@ sealed class NfcProtocolResponse(
         is ScheduleStatus -> buildList {
             add("Active LEDs" to activeLedText(activeMask))
             add("Table valid" to tableValid.yesNo())
-            add("Next slot" to if (nextValid) nextSlot.toString() else "None")
-            slotStates.forEachIndexed { index, state ->
-                add("Slot $index" to state.label)
+            add("Next slot" to if (nextValid) slotText(nextSlot) else "None")
+            if (scheduledSessions.isEmpty()) {
+                slotStates.forEachIndexed { index, state ->
+                    add("Slot ${index + 1}" to state.label)
+                }
+            } else {
+                scheduledSessions.forEach { session ->
+                    add(slotText(session.slot) to "${session.state.label} at ${session.timeText()}")
+                }
             }
         }
         is Ack -> listOf("Result" to "Command succeeded")
@@ -78,7 +85,7 @@ sealed class NfcProtocolResponse(
         is LedStatus -> "LED0 is ${led0Enabled.enabledText()} and LED1 is ${led1Enabled.enabledText()}."
         is RtcTime -> "MCU RTC time is %02d/%02d %02d:%02d:%02d.".format(month, day, hour, minute, second)
         is ScheduleStatus -> {
-            val next = if (nextValid) "next slot $nextSlot" else "no next slot"
+            val next = if (nextValid) "next ${slotText(nextSlot).lowercase()}" else "no next slot"
             "Scheduler table is ${tableValid.validText()}, $next, active LEDs: ${activeLedText(activeMask)}."
         }
         is Ack -> "Command succeeded."
@@ -111,10 +118,30 @@ sealed class NfcProtocolResponse(
             return if (active.isEmpty()) "none" else active.joinToString { "LED$it" }
         }
 
+        private fun slotText(payloadSlot: Int): String {
+            return if (payloadSlot in 0..7) {
+                "Slot ${payloadSlot + 1}"
+            } else {
+                byteText(payloadSlot)
+            }
+        }
+
         private fun Boolean.yesNo(): String = if (this) "Yes" else "No"
         private fun Boolean.enabledText(): String = if (this) "enabled" else "disabled"
         private fun Boolean.validText(): String = if (this) "valid" else "not valid"
     }
+}
+
+data class ScheduledSession(
+    val slot: Int,
+    val state: SessionState,
+    val month: Int,
+    val day: Int,
+    val hour: Int,
+    val minute: Int,
+    val second: Int
+) {
+    fun timeText(): String = "%02d/%02d %02d:%02d:%02d".format(month, day, hour, minute, second)
 }
 
 enum class SessionState(val code: Int, val label: String) {

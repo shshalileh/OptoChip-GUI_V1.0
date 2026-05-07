@@ -1,7 +1,12 @@
 package com.shahriar.st25dv_nfc.nfc.protocol
 
 object NfcProtocolCodec {
-    private const val MAX_FRAME_LEN = 32
+    private const val MAX_FRAME_LEN = 64
+    private const val LEGACY_SCHEDULE_STATUS_LEN = 12
+    private const val EXTENDED_SCHEDULE_STATUS_HEADER_LEN = 6
+    private const val SCHEDULE_STATUS_FORMAT_WITH_TIMES = 0x01
+    private const val SCHEDULE_STATUS_ENTRY_LEN = 7
+    private const val SCHEDULE_SLOT_COUNT = 8
 
     fun encodeCommand(command: NfcProtocolCommand): String {
         val bytes = when (command) {
@@ -183,16 +188,101 @@ object NfcProtocolCodec {
     }
 
     private fun decodeScheduleStatus(payload: List<Int>, raw: String): NfcProtocolResponse {
-        if (payload.size != 12) {
-            return NfcProtocolResponse.Malformed("Schedule status response must include 12 payload bytes.", raw)
+        if (payload.size == LEGACY_SCHEDULE_STATUS_LEN) {
+            return NfcProtocolResponse.ScheduleStatus(
+                activeMask = payload[0],
+                nextValid = payload[1] != 0,
+                nextSlot = payload[2],
+                tableValid = payload[3] != 0,
+                slotStates = payload.drop(4).map(SessionState::fromCode),
+                scheduledSessions = emptyList(),
+                raw = raw
+            )
         }
+
+        if (payload.size < EXTENDED_SCHEDULE_STATUS_HEADER_LEN) {
+            return NfcProtocolResponse.Malformed("Schedule status response is too short.", raw)
+        }
+
+        val format = payload[4]
+        if (format != SCHEDULE_STATUS_FORMAT_WITH_TIMES) {
+            return NfcProtocolResponse.Malformed("Schedule status format 0x%02X is not supported.".format(format), raw)
+        }
+
+        val entryCount = payload[5]
+        if (entryCount !in 0..SCHEDULE_SLOT_COUNT) {
+            return NfcProtocolResponse.Malformed("Schedule status entry count must be between 0 and 8.", raw)
+        }
+
+        val expectedPayloadSize = EXTENDED_SCHEDULE_STATUS_HEADER_LEN + (entryCount * SCHEDULE_STATUS_ENTRY_LEN)
+        if (payload.size != expectedPayloadSize) {
+            return NfcProtocolResponse.Malformed(
+                "Schedule status with times must include $expectedPayloadSize payload bytes.",
+                raw
+            )
+        }
+
+        val slotStates = MutableList(SCHEDULE_SLOT_COUNT) { SessionState.Empty }
+        val scheduledSessions = mutableListOf<ScheduledSession>()
+        var offset = EXTENDED_SCHEDULE_STATUS_HEADER_LEN
+        repeat(entryCount) {
+            val slot = payload[offset]
+            val state = SessionState.fromCode(payload[offset + 1])
+            if (slot !in 0 until SCHEDULE_SLOT_COUNT) {
+                return NfcProtocolResponse.Malformed("Schedule status includes invalid slot ${byteText(slot)}.", raw)
+            }
+
+            val month = bcdToDecimal(payload[offset + 2])
+            val day = bcdToDecimal(payload[offset + 3])
+            val hour = bcdToDecimal(payload[offset + 4])
+            val minute = bcdToDecimal(payload[offset + 5])
+            val second = bcdToDecimal(payload[offset + 6])
+            if (month == null || day == null || hour == null || minute == null || second == null) {
+                return NfcProtocolResponse.Malformed("Schedule status includes invalid BCD date/time bytes.", raw)
+            }
+            if (!isValidDateTime(month, day, hour, minute, second)) {
+                return NfcProtocolResponse.Malformed("Schedule status includes out-of-range date/time values.", raw)
+            }
+
+            slotStates[slot] = state
+            scheduledSessions += ScheduledSession(
+                slot = slot,
+                state = state,
+                month = month,
+                day = day,
+                hour = hour,
+                minute = minute,
+                second = second
+            )
+            offset += SCHEDULE_STATUS_ENTRY_LEN
+        }
+
         return NfcProtocolResponse.ScheduleStatus(
             activeMask = payload[0],
             nextValid = payload[1] != 0,
             nextSlot = payload[2],
             tableValid = payload[3] != 0,
-            slotStates = payload.drop(4).map(SessionState::fromCode),
+            slotStates = slotStates,
+            scheduledSessions = scheduledSessions,
             raw = raw
         )
     }
+
+    private fun isValidDateTime(month: Int, day: Int, hour: Int, minute: Int, second: Int): Boolean {
+        if (month !in 1..12 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) {
+            return false
+        }
+        return day in 1..daysInMonth(month)
+    }
+
+    private fun daysInMonth(month: Int): Int {
+        return when (month) {
+            1, 3, 5, 7, 8, 10, 12 -> 31
+            4, 6, 9, 11 -> 30
+            2 -> 28
+            else -> 31
+        }
+    }
+
+    private fun byteText(value: Int): String = "0x%02X".format(value and 0xFF)
 }
