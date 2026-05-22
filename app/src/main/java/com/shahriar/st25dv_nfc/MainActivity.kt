@@ -8,10 +8,13 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +36,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,8 +45,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -549,7 +551,36 @@ private enum class CommandField {
     ScheduleDurationSeconds
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class CommandGroupUi(
+    val label: String,
+    val actions: List<ProtocolAction>
+)
+
+private val CommandGroups = listOf(
+    CommandGroupUi(
+        label = "Power",
+        actions = listOf(ProtocolAction.SetChargerCurrent, ProtocolAction.ReadBatteryVoltage)
+    ),
+    CommandGroupUi(
+        label = "RTC",
+        actions = listOf(ProtocolAction.ReadMcuTime, ProtocolAction.SetMcuTime)
+    ),
+    CommandGroupUi(
+        label = "Scheduler",
+        actions = listOf(
+            ProtocolAction.SetLedSession,
+            ProtocolAction.ClearSession,
+            ProtocolAction.ReadScheduleStatus,
+            ProtocolAction.StopActiveLed,
+            ProtocolAction.ClearAllSessions
+        )
+    ),
+    CommandGroupUi(
+        label = "Stimulation",
+        actions = listOf(ProtocolAction.SetLedFullSetup)
+    )
+)
+
 @Composable
 private fun NfcDashboard(
     nfcAvailability: NfcAvailability,
@@ -573,61 +604,178 @@ private fun NfcDashboard(
     onOpenNfcSettings: () -> Unit
 ) {
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("ST25DV NFC", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "Binary protocol command console",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
-            )
-        }
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
     ) { innerPadding ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            ScanStatusCard(
-                nfcAvailability = nfcAvailability,
-                nfcFlowState = nfcFlowState,
-                onOpenNfcSettings = onOpenNfcSettings
+            val isWide = maxWidth >= 760.dp
+            val horizontalPadding = if (isWide) 24.dp else 16.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalPadding, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                StatusHero(
+                    nfcAvailability = nfcAvailability,
+                    nfcFlowState = nfcFlowState
+                )
+                if (isWide) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        CommandCard(
+                            selectedAction = selectedAction,
+                            onSelectedActionChange = onSelectedActionChange,
+                            formState = formState,
+                            onFormChange = onFormChange,
+                            onUsePhoneTime = onUsePhoneTime,
+                            onDurationUnitChange = onDurationUnitChange,
+                            nfcFlowState = nfcFlowState,
+                            canWrite = nfcAvailability == NfcAvailability.Available,
+                            onArmWrite = onArmWrite,
+                            onCancelWrite = onCancelWrite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Column(
+                            modifier = Modifier.width(340.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            ScanStatusCard(
+                                nfcAvailability = nfcAvailability,
+                                nfcFlowState = nfcFlowState,
+                                onOpenNfcSettings = onOpenNfcSettings
+                            )
+                            BannerCard(banner)
+                            ResponseCard(decodedResponse)
+                            DiagnosticsCard(
+                                expanded = diagnosticsExpanded,
+                                onExpandedChange = onDiagnosticsExpandedChange,
+                                tagInfo = tagInfo,
+                                lastCommandSummary = lastCommandSummary,
+                                lastCommandHex = lastCommandHex,
+                                lastResponseRawText = lastResponseRawText,
+                                decodedResponse = decodedResponse
+                            )
+                        }
+                    }
+                } else {
+                    ScanStatusCard(
+                        nfcAvailability = nfcAvailability,
+                        nfcFlowState = nfcFlowState,
+                        onOpenNfcSettings = onOpenNfcSettings
+                    )
+                    BannerCard(banner)
+                    CommandCard(
+                        selectedAction = selectedAction,
+                        onSelectedActionChange = onSelectedActionChange,
+                        formState = formState,
+                        onFormChange = onFormChange,
+                        onUsePhoneTime = onUsePhoneTime,
+                        onDurationUnitChange = onDurationUnitChange,
+                        nfcFlowState = nfcFlowState,
+                        canWrite = nfcAvailability == NfcAvailability.Available,
+                        onArmWrite = onArmWrite,
+                        onCancelWrite = onCancelWrite
+                    )
+                    ResponseCard(decodedResponse)
+                    DiagnosticsCard(
+                        expanded = diagnosticsExpanded,
+                        onExpandedChange = onDiagnosticsExpandedChange,
+                        tagInfo = tagInfo,
+                        lastCommandSummary = lastCommandSummary,
+                        lastCommandHex = lastCommandHex,
+                        lastResponseRawText = lastResponseRawText,
+                        decodedResponse = decodedResponse
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusHero(
+    nfcAvailability: NfcAvailability,
+    nfcFlowState: NfcFlowState
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF003F59),
+                        Color(0xFF006A91)
+                    )
+                )
             )
-            BannerCard(banner)
-            CommandCard(
-                selectedAction = selectedAction,
-                onSelectedActionChange = onSelectedActionChange,
-                formState = formState,
-                onFormChange = onFormChange,
-                onUsePhoneTime = onUsePhoneTime,
-                onDurationUnitChange = onDurationUnitChange,
-                nfcFlowState = nfcFlowState,
-                canWrite = nfcAvailability == NfcAvailability.Available,
-                onArmWrite = onArmWrite,
-                onCancelWrite = onCancelWrite
-            )
-            ResponseCard(decodedResponse)
-            DiagnosticsCard(
-                expanded = diagnosticsExpanded,
-                onExpandedChange = onDiagnosticsExpandedChange,
-                tagInfo = tagInfo,
-                lastCommandSummary = lastCommandSummary,
-                lastCommandHex = lastCommandHex,
-                lastResponseRawText = lastResponseRawText,
-                decodedResponse = decodedResponse
-            )
+            .padding(24.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(126.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.10f))
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "ST25DV NFC",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFFCBEFFF),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Command Console",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Write protocol commands, hold the tag steady, and read decoded MCU responses.",
+                        modifier = Modifier.widthIn(max = 560.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFD9EFF8)
+                    )
+                }
+                StatusBadge(
+                    text = when (nfcAvailability) {
+                        NfcAvailability.Available -> "NFC ready"
+                        NfcAvailability.Disabled -> "NFC off"
+                        NfcAvailability.Unavailable -> "No NFC"
+                    },
+                    color = if (nfcAvailability == NfcAvailability.Available) {
+                        Color(0xFF16A34A)
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
+                )
+            }
+            if (nfcFlowState != NfcFlowState.Idle) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.20f)
+                )
+            }
         }
     }
 }
@@ -644,36 +792,27 @@ private fun ScanStatusCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            StatusDot(
-                color = when {
-                    isBusy -> MaterialTheme.colorScheme.primary
-                    nfcAvailability == NfcAvailability.Available -> Color(0xFF16A34A)
-                    else -> MaterialTheme.colorScheme.error
-                }
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(statusContainerColor(nfcAvailability, nfcFlowState)),
+                contentAlignment = Alignment.Center
+            ) {
+                StatusDot(statusColor(nfcAvailability, nfcFlowState))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Text(
-                    text = when {
-                        nfcFlowState == NfcFlowState.WriteArmed -> "Command write armed"
-                        nfcFlowState == NfcFlowState.Writing -> "Writing command"
-                        nfcFlowState == NfcFlowState.AwaitingResponse -> "Waiting for MCU response"
-                        nfcAvailability == NfcAvailability.Available -> "Ready to scan"
-                        nfcAvailability == NfcAvailability.Disabled -> "NFC disabled"
-                        else -> "NFC unavailable"
-                    },
+                    text = statusTitle(nfcAvailability, nfcFlowState),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = when {
-                        nfcFlowState == NfcFlowState.WriteArmed -> "Hold the phone steady on the tag."
-                        nfcFlowState == NfcFlowState.Writing -> "Writing NDEF. Keep the phone on the tag."
-                        nfcFlowState == NfcFlowState.AwaitingResponse -> "Keep the phone on the tag while the MCU writes the response."
-                        nfcAvailability == NfcAvailability.Available -> "Tap the tag to read a response or write an armed command."
-                        nfcAvailability == NfcAvailability.Disabled -> "Turn on NFC in Android settings."
-                        else -> "This device cannot scan NFC tags."
-                    },
+                    text = statusMessage(nfcAvailability, nfcFlowState),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -702,25 +841,29 @@ private fun CommandCard(
     nfcFlowState: NfcFlowState,
     canWrite: Boolean,
     onArmWrite: () -> Unit,
-    onCancelWrite: () -> Unit
+    onCancelWrite: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val canArmWrite = canWrite && nfcFlowState == NfcFlowState.Idle
-    AppCard {
-        SectionTitle("Command")
-        Spacer(Modifier.height(12.dp))
-        CommandActionList(selectedAction, onSelectedActionChange)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = "Selected: ${selectedAction.label}",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
+    val activeGroup = CommandGroups.firstOrNull { selectedAction in it.actions } ?: CommandGroups.first()
+    AppCard(modifier = modifier) {
+        SectionHeader(
+            title = "Configure command",
+            subtitle = "Choose one protocol action, then write the generated NDEF command to the tag."
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = selectedAction.description,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        Spacer(Modifier.height(16.dp))
+        CommandCategoryTabs(
+            activeGroup = activeGroup,
+            onGroupSelected = { group -> onSelectedActionChange(group.actions.first()) }
         )
+        Spacer(Modifier.height(12.dp))
+        CommandActionList(
+            actions = activeGroup.actions,
+            selectedAction = selectedAction,
+            onSelectedActionChange = onSelectedActionChange
+        )
+        Spacer(Modifier.height(16.dp))
+        SelectedCommandPanel(selectedAction)
         CommandParameterPanel(
             selectedAction = selectedAction,
             formState = formState,
@@ -728,7 +871,7 @@ private fun CommandCard(
             onUsePhoneTime = onUsePhoneTime,
             onDurationUnitChange = onDurationUnitChange
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -738,7 +881,16 @@ private fun CommandCard(
                 modifier = Modifier.weight(1f),
                 enabled = canArmWrite
             ) {
-                Text("Write command to tag", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = when (nfcFlowState) {
+                        NfcFlowState.WriteArmed -> "Ready: hold on tag"
+                        NfcFlowState.Writing -> "Writing..."
+                        NfcFlowState.AwaitingResponse -> "Awaiting response..."
+                        NfcFlowState.Idle -> "Write command to tag"
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (nfcFlowState == NfcFlowState.WriteArmed) {
                 OutlinedButton(onClick = onCancelWrite) {
@@ -751,105 +903,114 @@ private fun CommandCard(
 
 @Composable
 private fun CommandActionList(
+    actions: List<ProtocolAction>,
     selectedAction: ProtocolAction,
     onSelectedActionChange: (ProtocolAction) -> Unit
 ) {
-    var expandedGroups by androidx.compose.runtime.remember { mutableStateOf<Set<String>>(emptySet()) }
-    val groups = listOf(
-        "Power" to listOf(ProtocolAction.SetChargerCurrent, ProtocolAction.ReadBatteryVoltage),
-        "RTC" to listOf(ProtocolAction.ReadMcuTime, ProtocolAction.SetMcuTime),
-        "Scheduler" to listOf(
-            ProtocolAction.SetLedSession,
-            ProtocolAction.ClearSession,
-            ProtocolAction.ReadScheduleStatus,
-            ProtocolAction.StopActiveLed,
-            ProtocolAction.ClearAllSessions
-        ),
-        "Stimulation" to listOf(ProtocolAction.SetLedFullSetup)
-    )
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        groups.forEach { (groupName, actions) ->
-            val expanded = groupName in expandedGroups
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        expandedGroups = if (expanded) {
-                            expandedGroups - groupName
-                        } else {
-                            expandedGroups + groupName
-                        }
-                    },
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = groupName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (expanded) "Collapse" else "Expand",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            if (expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    actions.forEach { action ->
-                        CommandActionRow(
-                            action = action,
-                            selected = action == selectedAction,
-                            onClick = {
-                                expandedGroups = expandedGroups + groupName
-                                onSelectedActionChange(action)
-                            }
-                        )
-                    }
-                }
-            }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        actions.forEach { action ->
+            CommandActionChip(
+                action = action,
+                selected = action == selectedAction,
+                onClick = { onSelectedActionChange(action) }
+            )
         }
     }
 }
 
 @Composable
-private fun CommandActionRow(
+private fun CommandCategoryTabs(
+    activeGroup: CommandGroupUi,
+    onGroupSelected: (CommandGroupUi) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        CommandGroups.forEach { group ->
+            FilterChipSurface(
+                text = group.label,
+                selected = group == activeGroup,
+                onClick = { onGroupSelected(group) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommandActionChip(
     action: ProtocolAction,
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    }
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    FilterChipSurface(
+        text = action.label,
+        selected = selected,
+        onClick = onClick
+    )
+}
 
+@Composable
+private fun FilterChipSurface(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
     Surface(
         modifier = Modifier
-            .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
-        color = containerColor,
-        contentColor = contentColor
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Text(
-            text = action.label,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            text = text,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun SelectedCommandPanel(selectedAction: ProtocolAction) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = selectedAction.label,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = selectedAction.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile("Code", selectedAction.commandCodeLabel(), Modifier.weight(1f))
+                MetricTile("Family", selectedAction.category.label, Modifier.weight(1f))
+            }
+        }
     }
 }
 
@@ -1101,8 +1262,9 @@ private fun MenuSelector(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { expanded = true },
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Text(
@@ -1164,7 +1326,7 @@ private fun ProtocolSlider(
 ) {
     val intValue = value.toIntOrNull()?.coerceIn(min, max) ?: min
     val valueLabel = if (suffix.isBlank()) intValue.toString() else "$intValue $suffix"
-    Column(modifier = modifier.padding(top = 10.dp)) {
+    Column(modifier = modifier.padding(top = 14.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1185,24 +1347,20 @@ private fun ProtocolSlider(
 @Composable
 private fun ResponseCard(response: NfcProtocolResponse?) {
     AppCard {
-        SectionTitle("Decoded response")
-        Spacer(Modifier.height(12.dp))
+        SectionHeader(
+            title = "Decoded response",
+            subtitle = "Friendly response values stay front and center; raw text remains in diagnostics."
+        )
+        Spacer(Modifier.height(14.dp))
         if (response == null) {
             EmptyState("Hold the phone on the tag after writing to show the MCU response here.")
         } else {
-            Text(
-                text = response.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = response.summary(),
-                style = MaterialTheme.typography.bodyLarge
-            )
-            Spacer(Modifier.height(10.dp))
-            response.details().forEach { (label, value) ->
-                DetailRow(label, value)
+            ResponseSummary(response)
+            if (response.details().isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                response.details().forEach { (label, value) ->
+                    DetailRow(label, value)
+                }
             }
         }
     }
@@ -1226,8 +1384,13 @@ private fun DiagnosticsCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionTitle("Diagnostics")
-            Text(if (expanded) "Hide" else "Show", color = MaterialTheme.colorScheme.primary)
+            SectionTitle("Advanced diagnostics")
+            Text(
+                text = if (expanded) "Hide" else "Show",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
         }
         if (expanded) {
             Spacer(Modifier.height(12.dp))
@@ -1263,28 +1426,38 @@ private fun BannerCard(banner: UiBanner) {
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(16.dp),
         color = containerColor,
         contentColor = contentColor
     ) {
-        Text(
-            text = banner.message,
+        Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StatusDot(contentColor)
+            Text(
+                text = banner.message,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+        }
     }
 }
 
 @Composable
-private fun AppCard(content: @Composable ColumnScope.() -> Unit) {
+private fun AppCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), content = content)
+        Column(modifier = Modifier.padding(18.dp), content = content)
     }
 }
 
@@ -1295,6 +1468,89 @@ private fun SectionTitle(text: String) {
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.SemiBold
     )
+}
+
+@Composable
+private fun SectionHeader(
+    title: String,
+    subtitle: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SectionTitle(title)
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResponseSummary(response: NfcProtocolResponse) {
+    val isError = response is NfcProtocolResponse.Error ||
+        response is NfcProtocolResponse.NdefRepairRequired
+    val isUnknown = response is NfcProtocolResponse.Unknown ||
+        response is NfcProtocolResponse.Malformed
+    val containerColor = when {
+        isError -> MaterialTheme.colorScheme.errorContainer
+        isUnknown -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> Color(0xFFDDFBE7)
+    }
+    val contentColor = when {
+        isError -> MaterialTheme.colorScheme.onErrorContainer
+        isUnknown -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> Color(0xFF14532D)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        contentColor = contentColor
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = response.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = response.summary(),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
 }
 
 @Composable
@@ -1326,8 +1582,8 @@ private fun EmptyState(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .padding(14.dp)
     ) {
         Text(
@@ -1342,10 +1598,100 @@ private fun EmptyState(text: String) {
 private fun StatusDot(color: Color) {
     Box(
         modifier = Modifier
-            .size(12.dp)
+            .size(10.dp)
             .clip(CircleShape)
             .background(color)
     )
+}
+
+@Composable
+private fun StatusBadge(text: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White.copy(alpha = 0.92f),
+        contentColor = color
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StatusDot(color)
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+private fun statusTitle(
+    nfcAvailability: NfcAvailability,
+    nfcFlowState: NfcFlowState
+): String {
+    return when {
+        nfcFlowState == NfcFlowState.WriteArmed -> "Command write armed"
+        nfcFlowState == NfcFlowState.Writing -> "Writing command"
+        nfcFlowState == NfcFlowState.AwaitingResponse -> "Waiting for MCU response"
+        nfcAvailability == NfcAvailability.Available -> "Ready to scan"
+        nfcAvailability == NfcAvailability.Disabled -> "NFC disabled"
+        else -> "NFC unavailable"
+    }
+}
+
+private fun statusMessage(
+    nfcAvailability: NfcAvailability,
+    nfcFlowState: NfcFlowState
+): String {
+    return when {
+        nfcFlowState == NfcFlowState.WriteArmed -> "Hold the phone steady on the tag."
+        nfcFlowState == NfcFlowState.Writing -> "Writing NDEF. Keep the phone on the tag."
+        nfcFlowState == NfcFlowState.AwaitingResponse -> "Keep the phone on the tag while the MCU writes the response."
+        nfcAvailability == NfcAvailability.Available -> "Tap the tag to read a response or write an armed command."
+        nfcAvailability == NfcAvailability.Disabled -> "Turn on NFC in Android settings."
+        else -> "This device cannot scan NFC tags."
+    }
+}
+
+private fun statusColor(
+    nfcAvailability: NfcAvailability,
+    nfcFlowState: NfcFlowState
+): Color {
+    return when {
+        nfcFlowState != NfcFlowState.Idle -> Color(0xFF006A91)
+        nfcAvailability == NfcAvailability.Available -> Color(0xFF16A34A)
+        else -> Color(0xFFB91C1C)
+    }
+}
+
+private fun statusContainerColor(
+    nfcAvailability: NfcAvailability,
+    nfcFlowState: NfcFlowState
+): Color {
+    return when {
+        nfcFlowState != NfcFlowState.Idle -> Color(0xFFE5F6FC)
+        nfcAvailability == NfcAvailability.Available -> Color(0xFFDDFBE7)
+        else -> Color(0xFFFFE4E6)
+    }
+}
+
+private fun ProtocolAction.commandCodeLabel(): String {
+    return when (this) {
+        ProtocolAction.SetChargerCurrent -> "0x01"
+        ProtocolAction.ReadBatteryVoltage -> "0x10"
+        ProtocolAction.ReadLedStatus -> "0x11"
+        ProtocolAction.ReadMcuTime -> "0x20"
+        ProtocolAction.SetMcuTime -> "0x21"
+        ProtocolAction.ReadScheduleStatus -> "0x32"
+        ProtocolAction.SetLedSession -> "0x30"
+        ProtocolAction.ClearSession -> "0x31"
+        ProtocolAction.StopActiveLed -> "0x33"
+        ProtocolAction.ClearAllSessions -> "0x34"
+        ProtocolAction.SetLedCurrent -> "0x02"
+        ProtocolAction.SetLedPulse -> "0x03"
+        ProtocolAction.SetLedFullSetup -> "0x04"
+    }
 }
 
 private fun Boolean.yesNo(): String = if (this) "Yes" else "No"
