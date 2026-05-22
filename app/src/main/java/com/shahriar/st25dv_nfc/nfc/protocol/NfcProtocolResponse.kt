@@ -41,6 +41,9 @@ sealed class NfcProtocolResponse(
     data class Error(val errorCode: Int, val raw: String) :
         NfcProtocolResponse(0xF1, raw, "Command failed")
 
+    data class NdefRepairRequired(val raw: String) :
+        NfcProtocolResponse(null, raw, "NDEF repair required")
+
     data class Unknown(val responseCode: Int, val payload: List<Int>, val raw: String) :
         NfcProtocolResponse(responseCode, raw, "Unknown response")
 
@@ -74,6 +77,10 @@ sealed class NfcProtocolResponse(
         is Error -> listOf(
             "Reason" to errorMeaning(errorCode)
         )
+        is NdefRepairRequired -> listOf(
+            "Reason" to "Malformed NDEF data was repaired by the firmware.",
+            "Action" to "Retry the command."
+        )
         is Unknown -> listOf(
             "Details" to "Raw response is available in Diagnostics."
         )
@@ -90,6 +97,7 @@ sealed class NfcProtocolResponse(
         }
         is Ack -> "Command succeeded."
         is Error -> "Command failed: ${errorMeaning(errorCode)}."
+        is NdefRepairRequired -> "The firmware repaired malformed NDEF data. Retry the command."
         is Unknown -> "This response is not in the Android protocol table."
         is Malformed -> "This NDEF text is not a valid protocol response."
     }
@@ -114,7 +122,8 @@ sealed class NfcProtocolResponse(
         }
 
         private fun activeLedText(mask: Int): String {
-            val active = (0..2).filter { led -> (mask and (1 shl led)) != 0 }
+            val active = (NfcProtocolInputMapper.PAYLOAD_LED_MIN..NfcProtocolInputMapper.PAYLOAD_LED_MAX)
+                .filter { led -> (mask and (1 shl led)) != 0 }
             return if (active.isEmpty()) "none" else active.joinToString { "LED$it" }
         }
 

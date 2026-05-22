@@ -11,6 +11,46 @@ class NfcResponseAwaiterTest {
     )
 
     @Test
+    fun awaitUpdatedTextRecord_returnsImmediatelyForAckResponse() {
+        val clock = FakeClock()
+        val reads = mutableListOf(success("F0"))
+
+        val result = NfcResponseAwaiter.awaitUpdatedTextRecord(
+            commandText = "040014140A0F",
+            timeoutMs = 1_000L,
+            pollIntervalMs = 100L,
+            initialDelayMs = 0L,
+            readTextRecords = { reads.removeAt(0) },
+            elapsedRealtimeMs = clock::now,
+            sleepMs = clock::sleep
+        )
+
+        assertTrue(result is NfcResponseAwaitResult.Success)
+        assertEquals(listOf("F0"), (result as NfcResponseAwaitResult.Success).read.textRecords)
+        assertEquals(0L, clock.now())
+    }
+
+    @Test
+    fun awaitUpdatedTextRecord_returnsImmediatelyForNdefRepairText() {
+        val clock = FakeClock()
+        val reads = mutableListOf(success("ERR01"))
+
+        val result = NfcResponseAwaiter.awaitUpdatedTextRecord(
+            commandText = "040014140A0F",
+            timeoutMs = 1_000L,
+            pollIntervalMs = 100L,
+            initialDelayMs = 0L,
+            readTextRecords = { reads.removeAt(0) },
+            elapsedRealtimeMs = clock::now,
+            sleepMs = clock::sleep
+        )
+
+        assertTrue(result is NfcResponseAwaitResult.Success)
+        assertEquals(listOf("ERR01"), (result as NfcResponseAwaitResult.Success).read.textRecords)
+        assertEquals(0L, clock.now())
+    }
+
+    @Test
     fun awaitUpdatedTextRecord_ignoresBlankAndCommandTextUntilStableChangedText() {
         val clock = FakeClock()
         val reads = mutableListOf(

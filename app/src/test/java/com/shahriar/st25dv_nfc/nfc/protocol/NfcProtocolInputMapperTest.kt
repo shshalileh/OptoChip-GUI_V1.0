@@ -9,7 +9,20 @@ class NfcProtocolInputMapperTest {
     fun displayLedToPayload_mapsHumanLedNumbersToFirmwarePayload() {
         assertEquals(0, NfcProtocolInputMapper.displayLedToPayload(1))
         assertEquals(1, NfcProtocolInputMapper.displayLedToPayload(2))
-        assertEquals(2, NfcProtocolInputMapper.displayLedToPayload(3))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            NfcProtocolInputMapper.displayLedToPayload(3)
+        }
+    }
+
+    @Test
+    fun payloadLedToDisplay_mapsFirmwareLedNumbersToHumanLedNumbers() {
+        assertEquals(1, NfcProtocolInputMapper.payloadLedToDisplay(0))
+        assertEquals(2, NfcProtocolInputMapper.payloadLedToDisplay(1))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            NfcProtocolInputMapper.payloadLedToDisplay(2)
+        }
     }
 
     @Test

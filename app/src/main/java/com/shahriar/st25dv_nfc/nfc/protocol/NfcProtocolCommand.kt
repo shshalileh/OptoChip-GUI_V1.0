@@ -68,25 +68,29 @@ sealed class NfcProtocolCommand(
 
     fun summary(): String = when (this) {
         is SetChargerCurrent -> "Set charger current to $currentMa mA"
-        is SetLedCurrent -> "Set LED $ledId current to $currentMa mA"
-        is SetLedPulse -> "Configure LED $ledId pulse at $frequencyHz Hz, $dutyPercent% duty"
-        is SetLedFullSetup -> "Start LED $ledId at $currentMa mA, $frequencyHz Hz, $dutyPercent% duty for $durationSeconds s"
+        is SetLedCurrent -> "Set ${displayLedText(ledId)} current to $currentMa mA"
+        is SetLedPulse -> "Configure ${displayLedText(ledId)} pulse at $frequencyHz Hz, $dutyPercent% duty"
+        is SetLedFullSetup -> "Start ${displayLedText(ledId)} at $currentMa mA, $frequencyHz Hz, $dutyPercent% duty for $durationSeconds s"
         ReadBatteryVoltage -> "Read battery voltage"
         ReadLedStatus -> "Read LED status"
         ReadMcuTime -> "Read MCU RTC time"
         is SetMcuTime -> "Set MCU RTC time to ${formatDateTime(month, day, hour, minute, second)}"
         is SetLedSession -> {
             val unit = if (durationUnit == DurationUnit.Minutes) "min" else "s"
-            "Schedule slot $slot: LED $ledId at ${formatDateTime(month, day, hour, minute, second)}, " +
+            "Schedule slot ${slot + 1}: ${displayLedText(ledId)} at ${formatDateTime(month, day, hour, minute, second)}, " +
                 "$currentMa mA, $frequencyHz Hz, $dutyPercent%, $durationValue $unit"
         }
-        is ClearSession -> "Clear schedule slot $slot"
+        is ClearSession -> "Clear schedule slot ${slot + 1}"
         ReadScheduleStatus -> "Read schedule status"
-        is StopActiveLed -> "Stop active LED $ledId"
+        is StopActiveLed -> "Stop active ${displayLedText(ledId)}"
         ClearAllSessions -> "Clear all scheduled sessions"
     }
 
     companion object {
+        private fun displayLedText(payloadLed: Int): String {
+            return "LED ${NfcProtocolInputMapper.payloadLedToDisplay(payloadLed)}"
+        }
+
         private fun formatDateTime(month: Int, day: Int, hour: Int, minute: Int, second: Int): String {
             return "%02d/%02d %02d:%02d:%02d".format(month, day, hour, minute, second)
         }

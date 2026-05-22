@@ -33,7 +33,7 @@ class NfcProtocolCodecTest {
             NfcProtocolCommand.SetChargerCurrent(5) to "0105",
             NfcProtocolCommand.SetChargerCurrent(100) to "0164",
             NfcProtocolCommand.SetLedCurrent(1, 20) to "020114",
-            NfcProtocolCommand.SetLedPulse(2, 50, 30) to "0302321E",
+            NfcProtocolCommand.SetLedPulse(1, 50, 30) to "0301321E",
             NfcProtocolCommand.SetLedFullSetup(0, 20, 20, 10, 15) to "040014140A0F",
             NfcProtocolCommand.ReadBatteryVoltage to "10",
             NfcProtocolCommand.ReadLedStatus to "11",
@@ -69,7 +69,7 @@ class NfcProtocolCodecTest {
             ) to "300000080411000014140A038400",
             NfcProtocolCommand.ClearSession(5) to "3105",
             NfcProtocolCommand.ReadScheduleStatus to "32",
-            NfcProtocolCommand.StopActiveLed(2) to "3302",
+            NfcProtocolCommand.StopActiveLed(1) to "3301",
             NfcProtocolCommand.ClearAllSessions to "34"
         )
 
@@ -95,6 +95,15 @@ class NfcProtocolCodecTest {
         assertTrue(ack is NfcProtocolResponse.Ack)
         assertTrue(error is NfcProtocolResponse.Error)
         assertEquals("RTC read/write failed", NfcProtocolResponse.errorMeaning((error as NfcProtocolResponse.Error).errorCode))
+    }
+
+    @Test
+    fun decodeResponse_decodesFirmwareNdefRepairText() {
+        val repair = NfcProtocolCodec.decodeResponse("ERR01")
+
+        assertTrue(repair is NfcProtocolResponse.NdefRepairRequired)
+        assertEquals("The firmware repaired malformed NDEF data. Retry the command.", repair.summary())
+        assertEquals("ERR01", repair.rawHex)
     }
 
     @Test

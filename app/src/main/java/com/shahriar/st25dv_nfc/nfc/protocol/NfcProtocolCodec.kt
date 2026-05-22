@@ -1,6 +1,7 @@
 package com.shahriar.st25dv_nfc.nfc.protocol
 
 object NfcProtocolCodec {
+    private const val NDEF_REPAIR_TEXT = "ERR01"
     private const val MAX_FRAME_LEN = 64
     private const val LEGACY_SCHEDULE_STATUS_LEN = 12
     private const val EXTENDED_SCHEDULE_STATUS_HEADER_LEN = 6
@@ -64,6 +65,11 @@ object NfcProtocolCodec {
     }
 
     fun decodeResponse(text: String): NfcProtocolResponse {
+        val trimmedText = text.trim()
+        if (trimmedText == NDEF_REPAIR_TEXT) {
+            return NfcProtocolResponse.NdefRepairRequired(trimmedText)
+        }
+
         val parsed = parseHexText(text)
         if (parsed.isFailure) {
             return NfcProtocolResponse.Malformed(

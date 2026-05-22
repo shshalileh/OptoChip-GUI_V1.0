@@ -214,6 +214,13 @@ class MainActivity : ComponentActivity() {
                     }
                     else -> runOnUiThread { handleWriteResult(result) }
                 }
+            } catch (exception: Exception) {
+                runOnUiThread {
+                    resetCommandFlow()
+                    banner = UiBanner.Error(
+                        exception.localizedMessage ?: "Unexpected NFC operation error."
+                    )
+                }
             } finally {
                 synchronized(nfcOperationLock) {
                     isWriteThenReadInProgress = false
@@ -257,12 +264,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun cancelWrite() {
-        armedWriteText = null
-        nfcFlowState = NfcFlowState.Idle
+        resetCommandFlow()
         banner = UiBanner.Info("Write cancelled. Tap a tag anytime to read its latest response.")
     }
 
+    private fun resetCommandFlow() {
+        armedWriteText = null
+        nfcFlowState = NfcFlowState.Idle
+    }
+
     private fun handleReadResult(result: NfcReadResult) {
+        resetCommandFlow()
         when (result) {
             is NfcReadResult.Success -> {
                 showRead(result.read)
@@ -278,6 +290,7 @@ class MainActivity : ComponentActivity() {
                     banner = when (response) {
                         is NfcProtocolResponse.Malformed,
                         is NfcProtocolResponse.Unknown -> UiBanner.Info("No recognized protocol response. Details are in diagnostics.")
+                        is NfcProtocolResponse.NdefRepairRequired -> UiBanner.Error(response.summary())
                         is NfcProtocolResponse.Error -> UiBanner.Error(response.summary())
                         else -> UiBanner.Success(response.summary())
                     }
@@ -304,36 +317,36 @@ class MainActivity : ComponentActivity() {
                 banner = UiBanner.Info("Command written. Keep the phone on the tag while the MCU writes the response.")
             }
             NfcWriteResult.EmptyText -> {
-                nfcFlowState = NfcFlowState.Idle
+                resetCommandFlow()
                 banner = UiBanner.Error("No command was prepared.")
             }
             is NfcWriteResult.Unsupported -> {
                 tagInfo = result.tagInfo
-                nfcFlowState = NfcFlowState.Idle
+                resetCommandFlow()
                 banner = UiBanner.Error("This tag is not NDEF-formatted, so it was not written.")
             }
             is NfcWriteResult.NotWritable -> {
                 tagInfo = result.tagInfo
-                nfcFlowState = NfcFlowState.Idle
+                resetCommandFlow()
                 banner = UiBanner.Error("This tag reports NDEF data, but it is not writable.")
             }
             is NfcWriteResult.PayloadTooLarge -> {
                 tagInfo = result.tagInfo
-                nfcFlowState = NfcFlowState.Idle
+                resetCommandFlow()
                 banner = UiBanner.Error(
                     "Command record is ${result.payloadSizeBytes} bytes, but the tag allows ${result.maxSizeBytes} bytes."
                 )
             }
             is NfcWriteResult.Error -> {
                 tagInfo = result.tagInfo
-                nfcFlowState = NfcFlowState.Idle
+                resetCommandFlow()
                 banner = UiBanner.Error(result.message)
             }
         }
     }
 
     private fun handleResponseAwaitResult(result: NfcResponseAwaitResult) {
-        nfcFlowState = NfcFlowState.Idle
+        resetCommandFlow()
         when (result) {
             is NfcResponseAwaitResult.Success -> handleReadResult(NfcReadResult.Success(result.read))
             is NfcResponseAwaitResult.Timeout -> {
@@ -423,7 +436,7 @@ class MainActivity : ComponentActivity() {
                     )
                     NfcProtocolCommand.SetLedSession(
                         slot = NfcProtocolInputMapper.displaySlotToPayload(intField("slot", slot, 1, 8)),
-                        ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
+                        ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, NfcProtocolInputMapper.DISPLAY_LED_MIN, NfcProtocolInputMapper.DISPLAY_LED_MAX)),
                         month = intField("month", month, 1, 12),
                         day = intField("day", day, 1, daysInMonth(intField("month", month, 1, 12))),
                         hour = intField("hour", hour, 0, 23),
@@ -440,20 +453,20 @@ class MainActivity : ComponentActivity() {
                     slot = NfcProtocolInputMapper.displaySlotToPayload(intField("slot", slot, 1, 8))
                 )
                 ProtocolAction.StopActiveLed -> NfcProtocolCommand.StopActiveLed(
-                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3))
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, NfcProtocolInputMapper.DISPLAY_LED_MIN, NfcProtocolInputMapper.DISPLAY_LED_MAX))
                 )
                 ProtocolAction.ClearAllSessions -> NfcProtocolCommand.ClearAllSessions
                 ProtocolAction.SetLedCurrent -> NfcProtocolCommand.SetLedCurrent(
-                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, NfcProtocolInputMapper.DISPLAY_LED_MIN, NfcProtocolInputMapper.DISPLAY_LED_MAX)),
                     currentMa = intField("LED current", currentMa, 0, 30)
                 )
                 ProtocolAction.SetLedPulse -> NfcProtocolCommand.SetLedPulse(
-                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, NfcProtocolInputMapper.DISPLAY_LED_MIN, NfcProtocolInputMapper.DISPLAY_LED_MAX)),
                     frequencyHz = intField("frequency", frequencyHz, 1, 100),
                     dutyPercent = intField("duty", dutyPercent, 1, 99)
                 )
                 ProtocolAction.SetLedFullSetup -> NfcProtocolCommand.SetLedFullSetup(
-                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, 1, 3)),
+                    ledId = NfcProtocolInputMapper.displayLedToPayload(intField("LED", ledId, NfcProtocolInputMapper.DISPLAY_LED_MIN, NfcProtocolInputMapper.DISPLAY_LED_MAX)),
                     currentMa = intField("LED current", currentMa, 0, 30),
                     frequencyHz = intField("frequency", frequencyHz, 1, 100),
                     dutyPercent = intField("duty", dutyPercent, 1, 99),
@@ -891,7 +904,7 @@ private fun CommandParameterPanel(
         DiscreteMenuSelector(
             label = "LED",
             value = formState.ledId,
-            values = 1..3,
+            values = NfcProtocolInputMapper.DISPLAY_LED_MIN..NfcProtocolInputMapper.DISPLAY_LED_MAX,
             valueLabel = { "LED $it" },
             field = CommandField.LedId,
             onFormChange = onFormChange
@@ -1221,7 +1234,7 @@ private fun DiagnosticsCard(
             DetailRow("Last command", lastCommandSummary ?: "None")
             DetailRow("Command hex", lastCommandHex?.chunked(2)?.joinToString(" ") ?: "None")
             DetailRow("Raw response text", lastResponseRawText ?: "None")
-            DetailRow("Decoded response hex", decodedResponse?.rawHex?.chunked(2)?.joinToString(" ") ?: "None")
+            DetailRow("Decoded response", decodedResponse?.diagnosticText() ?: "None")
             if (tagInfo == null) {
                 DetailRow("Tag", "No tag scanned")
             } else {
@@ -1336,6 +1349,13 @@ private fun StatusDot(color: Color) {
 }
 
 private fun Boolean.yesNo(): String = if (this) "Yes" else "No"
+
+private fun NfcProtocolResponse.diagnosticText(): String {
+    return when (this) {
+        is NfcProtocolResponse.NdefRepairRequired -> rawHex
+        else -> rawHex.chunked(2).joinToString(" ")
+    }
+}
 
 private fun monthName(month: Int): String {
     return listOf(

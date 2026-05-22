@@ -1,5 +1,8 @@
 package com.shahriar.st25dv_nfc.nfc
 
+import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolCodec
+import com.shahriar.st25dv_nfc.nfc.protocol.NfcProtocolResponse
+
 sealed interface NfcResponseAwaitResult {
     data class Success(val read: NfcTextRead) : NfcResponseAwaitResult
     data class Timeout(val lastTagInfo: NfcTagInfo?) : NfcResponseAwaitResult
@@ -34,6 +37,7 @@ object NfcResponseAwaiter {
                     val text = result.read.textRecords.firstOrNull().orEmpty()
                     when {
                         text.isBlank() || text == commandText -> candidateText = null
+                        text.isRecognizedTerminalResponse() -> return NfcResponseAwaitResult.Success(result.read)
                         text == candidateText -> return NfcResponseAwaitResult.Success(result.read)
                         else -> candidateText = text
                     }
@@ -58,6 +62,14 @@ object NfcResponseAwaiter {
     private fun sleepIfPositive(durationMs: Long, sleepMs: (Long) -> Unit) {
         if (durationMs > 0L) {
             sleepMs(durationMs)
+        }
+    }
+
+    private fun String.isRecognizedTerminalResponse(): Boolean {
+        return when (NfcProtocolCodec.decodeResponse(this)) {
+            is NfcProtocolResponse.Malformed,
+            is NfcProtocolResponse.Unknown -> false
+            else -> true
         }
     }
 }

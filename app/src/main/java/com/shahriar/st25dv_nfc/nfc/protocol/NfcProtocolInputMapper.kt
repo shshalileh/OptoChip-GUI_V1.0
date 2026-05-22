@@ -1,13 +1,18 @@
 package com.shahriar.st25dv_nfc.nfc.protocol
 
 object NfcProtocolInputMapper {
+    const val DISPLAY_LED_MIN = 1
+    const val DISPLAY_LED_MAX = 2
+    const val PAYLOAD_LED_MIN = 0
+    const val PAYLOAD_LED_MAX = 1
+
     fun displayLedToPayload(displayLed: Int): Int {
-        require(displayLed in 1..3) { "LED must be between 1 and 3." }
+        require(displayLed in DISPLAY_LED_MIN..DISPLAY_LED_MAX) { "LED must be between 1 and 2." }
         return displayLed - 1
     }
 
     fun payloadLedToDisplay(payloadLed: Int): Int {
-        require(payloadLed in 0..2) { "LED payload must be between 0 and 2." }
+        require(payloadLed in PAYLOAD_LED_MIN..PAYLOAD_LED_MAX) { "LED payload must be between 0 and 1." }
         return payloadLed + 1
     }
 
