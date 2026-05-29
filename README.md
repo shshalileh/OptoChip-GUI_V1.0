@@ -59,3 +59,7 @@ To run local unit tests:
 - The app expects firmware-compatible hexadecimal command and response text.
 - Keep the phone steady on the NFC tag during write/read command exchange.
 - Firmware-side command behavior, scheduler limits, LED limits, and response formats should be kept in sync with `COMMAND_PROTOCOL.md`.
+
+## License
+
+This project is licensed under the Apache License 2.0. See the LICENSE file for details.
